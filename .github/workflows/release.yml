@@ -49,15 +49,18 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      # Nuitka compiles the Python code to a native program. A "standalone" folder
-      # (not a self-extracting single file) triggers far fewer antivirus false positives.
+      # Nuitka compiles the Python code to a native program. It gives a single
+      # RobRunHelper.exe (unpacks itself once into the user's cache folder) and keeps the
+      # unpacked folder, which is also published as a zip: some antivirus programs are
+      # warier of self-unpacking programs, so the zip is the fallback.
       - name: App icon
         run: python -m robrun_helper.branding RobRunHelper.ico
 
       - name: Build with Nuitka
         run: >
           python -m nuitka run_helper.py
-          --standalone
+          --onefile
+          --onefile-tempdir-spec="{CACHE_DIR}/RobRunHelper/{VERSION}"
           --assume-yes-for-downloads
           --windows-console-mode=disable
           --windows-icon-from-ico=RobRunHelper.ico
@@ -79,28 +82,37 @@ jobs:
         shell: pwsh
         run: |
           $name = "RobRunHelper-${{ steps.ver.outputs.tag }}-windows"
+          $exe = "RobRunHelper-${{ steps.ver.outputs.tag }}.exe"
+          Copy-Item build/RobRunHelper.exe $exe
           Rename-Item build/run_helper.dist $name
           Copy-Item README.md, LICENSE "build/$name/"
           Compress-Archive -Path "build/$name" -DestinationPath "$name.zip"
-          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          $hz = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          $he = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$he  $exe`n$hz  $name.zip" | Out-File -Encoding ascii "SHA256SUMS.txt"
           "zip=$name.zip" >> $env:GITHUB_OUTPUT
-          "hash=$hash" >> $env:GITHUB_OUTPUT
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+          "hash=$hz" >> $env:GITHUB_OUTPUT
+          "exehash=$he" >> $env:GITHUB_OUTPUT
+          "mb=$([math]::Round((Get-Item $exe).Length / 1MB))" >> $env:GITHUB_OUTPUT
 
       # GitHub only offers attestations on public repositories (for personal accounts)
       - name: Attest build provenance
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v1
         with:
-          subject-path: ${{ steps.pkg.outputs.zip }}
+          subject-path: |
+            ${{ steps.pkg.outputs.exe }}
+            ${{ steps.pkg.outputs.zip }}
 
       - name: Keep the build as a downloadable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.pkg.outputs.zip }}
+          name: RobRunHelper-${{ steps.ver.outputs.tag }}
           path: |
+            ${{ steps.pkg.outputs.exe }}
             ${{ steps.pkg.outputs.zip }}
-            ${{ steps.pkg.outputs.zip }}.sha256
+            SHA256SUMS.txt
 
       - name: Publish release
         # a published release, or a manual run with a version number (then the tag and
@@ -111,15 +123,18 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ steps.ver.outputs.tag }}
-          append_body: true
           files: |
+            ${{ steps.pkg.outputs.exe }}
             ${{ steps.pkg.outputs.zip }}
-            ${{ steps.pkg.outputs.zip }}.sha256
+            SHA256SUMS.txt
           body: |
-            **Téléchargement :** `${{ steps.pkg.outputs.zip }}` ci-dessous. Dézippe-le, puis lance `RobRunHelper.exe`.
+            **Téléchargement :** `${{ steps.pkg.outputs.exe }}` ci-dessous (${{ steps.pkg.outputs.mb }} Mo), un seul fichier : lance-le, c'est tout. Le premier lancement prend quelques secondes de plus.
+
+            Si ton antivirus bloque le `.exe`, prends plutôt `${{ steps.pkg.outputs.zip }}` : c'est le même programme, en dossier, que les antivirus acceptent plus facilement. Dézippe-le, puis lance `RobRunHelper.exe`.
 
             Construit automatiquement par GitHub Actions à partir du code de ce tag : aucun fichier n'a été envoyé à la main.
 
-            - SHA-256 : `${{ steps.pkg.outputs.hash }}`
-            - Vérifier la provenance : `gh attestation verify ${{ steps.pkg.outputs.zip }} --repo ${{ github.repository }}`
-            - Analyse antivirus : envoie le zip sur https://www.virustotal.com, ou cherche son SHA-256 dans l'onglet « Search ».
+            - SHA-256 du .exe : `${{ steps.pkg.outputs.exehash }}`
+            - SHA-256 du zip : `${{ steps.pkg.outputs.hash }}`
+            - Vérifier la provenance : `gh attestation verify ${{ steps.pkg.outputs.exe }} --repo ${{ github.repository }}`
+            - Analyse antivirus : envoie le fichier sur https://www.virustotal.com, ou cherche son SHA-256 dans l'onglet « Search ».
