@@ -52,7 +52,7 @@ En cas de souci, le journal `helper.log` est dans le même dossier.
 
 - La reconnaissance se fait par l'icône. Des objets qui ont exactement le même dessin, comme les 14 clés de coffre qui ne diffèrent que par la couleur, peuvent parfois être confondus.
 - Un objet à moitié caché, par exemple pendant que tu le déplaces, n'est pas reconnu tant qu'il n'est pas posé.
-- Avec les prix de tous les objets, un scan prend environ une seconde sur un PC de jeu, donc l'affichage suit avec un léger retard. Désactiver « Prix de tous les objets » le rend environ 3 fois plus rapide.
+- À l'ouverture d'un inventaire, les objets de collection et les clés s'affichent en premier (environ 0,2 s), les prix juste après. Ensuite, seules les cases qui changent sont analysées à nouveau : un inventaire immobile ne coûte presque rien au processeur.
 
 ## Vérifier le `.exe` toi-même
 
