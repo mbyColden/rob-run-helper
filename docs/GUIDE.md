@@ -47,12 +47,6 @@ Les réglages sont dans `%LOCALAPPDATA%\RobRunHelper\config.json`, créé au pre
 - Un objet à moitié caché, par exemple pendant que tu le déplaces, n'est pas reconnu tant qu'il n'est pas posé.
 - Avec les prix de tous les objets, un scan prend environ une seconde sur un PC de jeu, donc l'affichage suit avec un léger retard. Mettre `show_all_prices` à false le rend environ 3 fois plus rapide.
 
-## Limites connues
-
-- La reconnaissance se fait par l'icône. Des objets qui ont exactement le même dessin, comme les 14 clés de coffre qui ne diffèrent que par la couleur, peuvent parfois être confondus.
-- Un objet à moitié caché, par exemple pendant que tu le déplaces, n'est pas reconnu tant qu'il n'est pas posé.
-- Avec les prix de tous les objets, un scan prend environ une seconde sur un PC de jeu, donc l'affichage suit avec un léger retard. Mettre `show_all_prices` à false le rend environ 3 fois plus rapide.
-
 ## Vérifier le `.exe` toi-même
 
 - **Construit par GitHub, pas à la main :** le `.exe` de la page *Releases* est compilé automatiquement par GitHub Actions à partir du code du dépôt (voir [`.github/workflows/release.yml`](../.github/workflows/release.yml)). Personne n'envoie de fichier à la main.
