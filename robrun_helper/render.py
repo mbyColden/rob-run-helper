@@ -133,7 +133,49 @@ def _half(d, x, y, s, color, width):
     d.pieslice((x + 1, y + 1, x + s - 1, y + s - 1), 90, 270, fill=color)
 
 
+@lru_cache(maxsize=512)
+def _pill_sprite(text: str, face: str, size: int, fg: tuple, bg: tuple, pad_x: int, pad_y: int, radius: int) -> Image.Image:
+    """A pill drawn once and reused (prices and badges repeat a lot from one frame to the next)."""
+    f = font(face, size)
+    tmp = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    tw = _text_w(tmp, text, f)
+    asc, _ = f.getmetrics()
+    w, h = tw + pad_x * 2, asc + pad_y * 2
+    img = Image.new("RGBA", (w + 1, h + 1), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, w, h), radius=radius, fill=bg)
+    d.text((pad_x, pad_y - 1), text, font=f, fill=fg)
+    return img
+
+
+def _pill_at(img: Image.Image, x: int, y: int, text: str, face: str, size: int, fg, bg, pad_x: int, pad_y: int,
+             radius: int, anchor_right: bool = False):
+    sp = _pill_sprite(text, face, size, tuple(fg), tuple(bg), pad_x, pad_y, radius)
+    if anchor_right:
+        x -= sp.width - 1
+    _paste(img, sp, x, y)
+
+
 # --------------------------------------------------------------------------- items
+@lru_cache(maxsize=128)
+def _glow(w: int, h: int, c: tuple, u: float) -> Image.Image:
+    """Blurred frame around a highlighted item. Blurring is the slow part of drawing,
+    and boxes come back with the same size and colour, so each one is made once."""
+    r = max(3, round(6 * u))
+    pad = round(14 * u)
+    glow = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle((pad, pad, pad + w, pad + h), radius=r + 2, outline=c + (200,),
+                                           width=max(3, round(5 * u)))
+    return glow.filter(ImageFilter.GaussianBlur(6 * u))
+
+
+@lru_cache(maxsize=16)
+def _shadow(W: int, H: int, u: float) -> Image.Image:
+    shadow = Image.new("RGBA", (W + 40, H + 40), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle((20, 24, W + 20, H + 24), radius=round(10 * u), fill=(0, 0, 0, 140))
+    return shadow.filter(ImageFilter.GaussianBlur(10))
+
+
 def _draw_item(img: Image.Image, b: Box, u: float):
     d = ImageDraw.Draw(img)
     r = max(3, round(6 * u))
@@ -143,11 +185,7 @@ def _draw_item(img: Image.Image, b: Box, u: float):
         c = b.color
         # soft glow around the cells
         pad = round(14 * u)
-        glow = Image.new("RGBA", (b.w + 2 * pad, b.h + 2 * pad), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(glow)
-        gd.rounded_rectangle((pad, pad, pad + b.w, pad + b.h), radius=r + 2, outline=c + (200,), width=max(3, round(5 * u)))
-        glow = glow.filter(ImageFilter.GaussianBlur(6 * u))
-        _paste(img, glow, b.x - pad, b.y - pad)
+        _paste(img, _glow(b.w, b.h, tuple(c), u), b.x - pad, b.y - pad)
         # tint + crisp frame
         d.rounded_rectangle((x0, y0, x1, y1), radius=r, fill=c + (34,), outline=c + (255,), width=max(2, round(2.5 * u)))
         # corner ticks give it a "scanner" look
@@ -157,20 +195,18 @@ def _draw_item(img: Image.Image, b: Box, u: float):
             d.line([(cx, cy + dy * t), (cx, cy), (cx + dx * t, cy)], fill=(255, 255, 255, 235), width=lw)
         # badge on the top edge
         if b.badge:
-            f = font("BlackItalic", round(12 * u))
-            _pill(d, x0 + round(6 * u), y0 - round(9 * u), b.badge, f, INK + (255,), c + (255,),
-                  round(6 * u), round(2 * u), round(4 * u))
+            _pill_at(img, x0 + round(6 * u), y0 - round(9 * u), b.badge, "BlackItalic", round(12 * u), INK + (255,),
+                     c + (255,), round(6 * u), round(2 * u), round(4 * u))
 
     if b.price:
-        f = font("Bold", round(11 * u))
         txt = k(b.price)
         fg = GOLD if b.price >= 10_000 else TEXT
-        _pill(d, x1 - round(4 * u), y0 + round(4 * u), "$" + txt, f, fg, (10, 10, 11, 200),
-              round(5 * u), round(2 * u), round(4 * u), anchor_right=True)
+        _pill_at(img, x1 - round(4 * u), y0 + round(4 * u), "$" + txt, "Bold", round(11 * u), fg, (10, 10, 11, 200),
+                 round(5 * u), round(2 * u), round(4 * u), anchor_right=True)
 
     if b.note:
-        f = font("Medium", round(11 * u))
-        _pill(d, x0, y1 + round(5 * u), b.note, f, TEXT, (10, 10, 11, 225), round(7 * u), round(3 * u), round(4 * u))
+        _pill_at(img, x0, y1 + round(5 * u), b.note, "Medium", round(11 * u), TEXT, (10, 10, 11, 225),
+                 round(7 * u), round(3 * u), round(4 * u))
 
 
 # --------------------------------------------------------------------------- panel
@@ -249,10 +285,7 @@ def _draw_panel(img: Image.Image, sets: list[SetView], x: int, y: int, u: float)
         cy += bh + gap
 
     # drop shadow
-    shadow = Image.new("RGBA", (W + 40, H + 40), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle((20, 24, W + 20, H + 24), radius=round(10 * u), fill=(0, 0, 0, 140))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(10))
-    _paste(img, shadow, x - 20, y - 20)
+    _paste(img, _shadow(W, H, u), x - 20, y - 20)
     _paste(img, layer, x, y)
 
 

@@ -25,6 +25,18 @@ def tmpl(tmp_path_factory):
     return templates(paths, {k: v[1] for k, v in SPECS.items()})
 
 
+@pytest.fixture(params=["grid", "exhaustive"])
+def mode(request):
+    return request.param
+
+
+def scan(sc, img, mode, cell, offset=(0, 0)):
+    """Both ways of scanning must find the same items: the fast grid one and the full search."""
+    if mode == "grid":
+        return sc.scan(img, offset, cell_px=cell)
+    return sc.scan(img, offset)
+
+
 def filled(cell, **kw):
     img, o = inventory(cell, **kw)
     for slug, (c, r) in PLACED.items():
@@ -45,19 +57,19 @@ def test_grid_size_found_at_every_ui_size(cell):
 
 
 @pytest.mark.parametrize("cell", CELLS)
-def test_auto_setup_and_scan_at_every_ui_size(tmpl, cell):
+def test_auto_setup_and_scan_at_every_ui_size(tmpl, cell, mode):
     img, _ = filled(cell)
     sc = Scanner(tmpl)
     scale, _ = sc.auto_calibrate(img, estimate_cell_px(img))
     assert abs(scale / icon_scale(cell) - 1) < 0.035
     sc.scale = scale
-    dets = sc.scan(img)
+    dets = scan(sc, img, mode, estimate_cell_px(img))
     assert sorted(d.slug for d in dets) == sorted(PLACED)
 
 
 @pytest.mark.parametrize("cell", [60, 101])
 @pytest.mark.parametrize("damage", ["jpeg", "noise", "darker", "brighter", "blur"])
-def test_survives_image_damage(tmpl, cell, damage):
+def test_survives_image_damage(tmpl, cell, damage, mode):
     img, _ = filled(cell)
     rng = np.random.default_rng(1)
     if damage == "jpeg":
@@ -71,37 +83,37 @@ def test_survives_image_damage(tmpl, cell, damage):
     else:
         img = cv2.GaussianBlur(img, (3, 3), 0.8)
     sc = Scanner(tmpl, scale=icon_scale(cell))
-    found = {d.slug for d in sc.scan(img)}
+    found = {d.slug for d in scan(sc, img, mode, cell)}
     assert found == set(PLACED)
 
 
 @pytest.mark.parametrize("error", [0.98, 1.02])  # auto setup is within 1-2 %
-def test_scale_slightly_off_still_matches(tmpl, error):
+def test_scale_slightly_off_still_matches(tmpl, error, mode):
     img, _ = filled(101)
     sc = Scanner(tmpl, scale=icon_scale(101) * error)
-    assert {d.slug for d in sc.scan(img)} == set(PLACED)
+    assert {d.slug for d in scan(sc, img, mode, 101)} == set(PLACED)
 
 
-def test_nothing_on_empty_inventory(tmpl):
+def test_nothing_on_empty_inventory(tmpl, mode):
     img, _ = inventory(101)
-    assert Scanner(tmpl, scale=icon_scale(101)).scan(img) == []
+    assert scan(Scanner(tmpl, scale=icon_scale(101)), img, mode, 101) == []
 
 
-def test_nothing_on_game_world(tmpl):
+def test_nothing_on_game_world(tmpl, mode):
     w = world()
     assert estimate_cell_px(w) is None
-    assert Scanner(tmpl, scale=icon_scale(101)).scan(w) == []
+    assert scan(Scanner(tmpl, scale=icon_scale(101)), w, mode, 101) == []
 
 
-def test_positions_are_right_and_offset_applied(tmpl):
+def test_positions_are_right_and_offset_applied(tmpl, mode):
     img, o = inventory(101)
     cx, cy = place(img, o, 101, make_icon(5), 4, 2)
-    d, = Scanner(tmpl, scale=icon_scale(101)).scan(img, offset=(1000, 500))
+    d, = scan(Scanner(tmpl, scale=icon_scale(101)), img, mode, 101, offset=(1000, 500))
     assert d.slug == "item5"
     assert abs(d.x + d.w / 2 - (cx + 1000)) <= 3 and abs(d.y + d.h / 2 - (cy + 500)) <= 3
 
 
-def test_look_alikes_told_apart(tmp_path):
+def test_look_alikes_told_apart(tmp_path, mode):
     """Same drawing in other colours (like the safe keys): each copy keeps its own name."""
     base = make_icon(42)
     folder = tmp_path / "keys"
@@ -115,18 +127,18 @@ def test_look_alikes_told_apart(tmp_path):
     img, o = inventory(101)
     for i, shift in enumerate((0, 30, 60, 90)):
         place(img, o, 101, recolor(base, shift), i * 2, 1)
-    dets = Scanner(ts, scale=icon_scale(101)).scan(img)
+    dets = scan(Scanner(ts, scale=icon_scale(101)), img, mode, 101)
     by_x = [d.slug for d in sorted(dets, key=lambda d: d.x)]
     assert by_x == ["key0", "key1", "key2", "key3"]
 
 
-def test_many_items_full_inventory(tmpl):
+def test_many_items_full_inventory(tmpl, mode):
     img, o = inventory(90, cols=10, rows=4)
     want = []
     for i in range(10):
         place(img, o, 90, make_icon(i), i, i % 4)
         want.append(f"item{i}")
-    assert sorted(d.slug for d in Scanner(tmpl, scale=icon_scale(90)).scan(img)) == sorted(want)
+    assert sorted(d.slug for d in scan(Scanner(tmpl, scale=icon_scale(90)), img, mode, 90)) == sorted(want)
 
 
 @pytest.mark.parametrize("cell", [75, 101, 135])
@@ -142,3 +154,16 @@ def test_no_stack_number_on_single_item():
     img, o = inventory(101)
     place(img, o, 101, make_icon(3), 2, 2)
     assert read_count(img, (o[0] + 3 * 101, o[1] + 3 * 101), 101) is None
+
+
+def test_two_grids_side_by_side(tmpl):
+    """Bag and storage next to each other, their grids not lined up: both are scanned."""
+    a, oa = inventory(101, cols=5, rows=5, margin=40)
+    b, ob = inventory(101, cols=5, rows=5, margin=40, seed=2)
+    place(a, oa, 101, make_icon(1), 1, 1)
+    place(b, ob, 101, make_icon(2), 3, 2)
+    b = b[23:]  # other vertical phase
+    gap = np.full((b.shape[0], 37, 3), 20, np.uint8)
+    img = np.hstack([a[:b.shape[0]], gap, b])
+    sc = Scanner(tmpl, scale=icon_scale(101))
+    assert sorted(d.slug for d in sc.scan(img, cell_px=101)) == ["item1", "item2"]
