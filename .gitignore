@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+*.zip
+# private screenshots + game icons used by local regression tests
+tests/fixtures/
+# local copy of MetaForge data used for offline development (not redistributed)
+robrun_helper/snapshot/
