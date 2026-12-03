@@ -82,25 +82,39 @@ def read_count(bgr: np.ndarray, corner: tuple[int, int], cell_px: float) -> int 
 
 
 def estimate_cell_px(bgr: np.ndarray) -> float | None:
-    """Inventory cell size in pixels, from the regular spacing of the grid lines."""
+    """Inventory cell size in pixels, from the regular spacing of the grid lines.
+
+    Keeps only long straight edges (grid lines, panel borders), so item icons and
+    the game world behind the semi-transparent panels don't disturb the measure.
+    Returns None when no inventory grid is visible.
+    """
     g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    H = bgr.shape[0]
+    H = g.shape[0]
     found = []
-    for axis in (0, 1):
+    for axis in (0, 1):  # 0: vertical lines, 1: horizontal lines
         grad = np.abs(cv2.Sobel(g, cv2.CV_32F, 1 - axis, axis, ksize=3))
-        prof = grad.sum(axis)
-        prof = prof - np.convolve(prof, np.ones(31) / 31, "same")
+        edges = (grad > np.percentile(grad, 90)).astype(np.uint8)
+        L = max(15, int(0.025 * H))
+        kernel = np.ones((L, 1), np.uint8) if axis == 0 else np.ones((1, L), np.uint8)
+        lines = cv2.morphologyEx(edges, cv2.MORPH_OPEN, kernel)
+        prof = lines.sum(axis).astype(np.float32)
+        prof -= np.convolve(prof, np.ones(15) / 15, "same")
         ac = np.correlate(prof, prof, "full")[len(prof) - 1:]
         if ac[0] <= 0:
             return None
-        ac = ac / ac[0]
+        ac /= ac[0]
         lo, hi = max(20, int(0.03 * H)), min(len(ac) - 1, int(0.16 * H))
         if hi <= lo:
             return None
         k = lo + int(np.argmax(ac[lo:hi]))
-        if ac[k] < 0.12:
+        if ac[k] < 0.3:
             return None
-        found.append(k)
-    if abs(found[0] - found[1]) > 3:
+        # sub-pixel peak position
+        if 0 < k < len(ac) - 1:
+            a, b, c = ac[k - 1], ac[k], ac[k + 1]
+            den = a - 2 * b + c
+            k = k + (0.5 * (a - c) / den if den else 0.0)
+        found.append(float(k))
+    if abs(found[0] - found[1]) > 2.5:
         return None
-    return float(sum(found)) / 2
+    return sum(found) / 2

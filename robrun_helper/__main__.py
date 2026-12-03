@@ -35,7 +35,13 @@ def cmd_test(data: GameData, image: str, offline: bool):
     if img is None:
         sys.exit(f"Could not read {image}")
     if not scanner.scale:
-        scanner.scale, _ = calib.calibrate(img)
+        from .stacks import estimate_cell_px
+        cell = estimate_cell_px(img)
+        if cell:
+            scanner.scale, _ = calib.auto_calibrate(img, cell)
+            cfg.cell_px = cell
+        else:
+            scanner.scale, _ = calib.calibrate(img)
     dets = scanner.scan(img)
     if cfg.read_stacks and cfg.cell_px:
         attach_counts(dets, img, (0, 0), data, cfg.cell_px)
@@ -43,7 +49,7 @@ def cmd_test(data: GameData, image: str, offline: bool):
     from .render import render
     base = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)).convert("RGBA")
     ui = cfg.ui_scale or 1.15 * img.shape[0] / 1440
-    base.alpha_composite(render(base.size, boxes_for(dets, data, cfg), panel_for(dets, data),
+    base.alpha_composite(render(base.size, boxes_for(dets, data, cfg), panel_for(dets, data, tiers=cfg.tiers),
                                 (cfg.panel_x, cfg.panel_y), None, ui))
     dest = image.rsplit(".", 1)[0] + "-marked.png"
     base.convert("RGB").save(dest)
@@ -54,31 +60,86 @@ def cmd_test(data: GameData, image: str, offline: bool):
     print(f"Wrote {dest} (scale {scanner.scale:.3f})")
 
 
+def setup_logging(to_file: bool):
+    import logging
+    from .data import app_dir
+    handlers = [logging.StreamHandler()] if sys.stderr else []
+    if to_file:
+        from logging.handlers import RotatingFileHandler
+        handlers.append(RotatingFileHandler(app_dir() / "helper.log", maxBytes=1_000_000, backupCount=1, encoding="utf-8"))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=handlers)
+
+
+def message_box(text: str, title: str = "ROB RUN helper", error: bool = True):
+    """A native Windows message box (the app has no console window)."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x10 if error else 0x40)
+    else:
+        print(f"{title}: {text}", file=sys.stderr)
+
+
+def single_instance() -> bool:
+    """False if the helper is already running (a second copy would draw everything twice)."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    global _MUTEX  # keep the handle for the whole run
+    _MUTEX = k32.CreateMutexW(None, False, "Local\\RobRunHelper")
+    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+
+def run_app(offline: bool):
+    import logging
+    log = logging.getLogger("robrun")
+    from . import __version__
+    from .app import App, Config, build_scanners, set_dpi_aware
+    set_dpi_aware()  # must happen before any window or screenshot
+    if not single_instance():
+        message_box("ROB RUN helper est déjà lancé.\n\nCherche son icône près de l'horloge (flèche ^), "
+                    "ou appuie sur F1 en jeu pour ouvrir les réglages.", error=False)
+        return
+    log.info("ROB RUN helper %s starting", __version__)
+    try:
+        def load(step):
+            step("Chargement des prix (MetaForge)…")
+            data = GameData.load(offline=offline, log=log.info)
+            log.info("data: %s: %d items, %d collection sets", data.source, len(data.items), len(data.sets))
+            step("Préparation des icônes… (plus long au premier lancement)")
+            cfg = Config.load()
+            return data, cfg, build_scanners(data, cfg)
+        from .splash import with_splash
+        data, cfg, (scanner, calib) = with_splash(load)
+        App(cfg, data, scanner, calib).run()
+    except Exception as e:
+        log.exception("fatal error")
+        from .data import app_dir
+        hint = str(e) if isinstance(e, RuntimeError) else f"{e.__class__.__name__}: {e}"
+        message_box("ROB RUN helper s'est arrêté à cause d'une erreur.\n\n"
+                    f"{hint}\n\nLe détail est dans :\n{app_dir() / 'helper.log'}")
+        sys.exit(1)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="robrun_helper")
     p.add_argument("command", nargs="?", default="run", choices=["run", "sets", "keys", "test"])
     p.add_argument("image", nargs="?")
     p.add_argument("--offline", action="store_true", help="don't fetch fresh data")
     a = p.parse_args(argv)
+    setup_logging(to_file=a.command == "run")
 
     if a.command == "run":
-        from .app import set_dpi_aware
-        set_dpi_aware()  # must happen before any window or screenshot
+        return run_app(a.offline)
     data = GameData.load(offline=a.offline)
     if a.command == "sets":
         return cmd_sets(data)
     if a.command == "keys":
         return cmd_keys(data)
-    if a.command == "test":
-        if not a.image:
-            sys.exit("usage: python -m robrun_helper test screenshot.png")
-        return cmd_test(data, a.image, a.offline)
-
-    from .app import App, Config, build_scanners
-    cfg = Config.load()
-    print(f"[data] {data.source}: {len(data.items)} items, {len(data.sets)} collection sets")
-    scanner, calib = build_scanners(data, cfg)
-    App(cfg, data, scanner, calib).run()
+    if not a.image:
+        sys.exit("usage: python -m robrun_helper test screenshot.png")
+    return cmd_test(data, a.image, a.offline)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,8 @@ if not exist .venv\Scripts\python.exe (
     exit /b 1
   )
   .venv\Scripts\python -m pip install --upgrade pip -q
-  .venv\Scripts\python -m pip install -r requirements.txt -q
 )
+rem quick no-op when everything is already installed; picks up new requirements after an update
+.venv\Scripts\python -m pip install -r requirements.txt -q --disable-pip-version-check
 .venv\Scripts\python -m robrun_helper %*
 if errorlevel 1 pause

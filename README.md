@@ -10,19 +10,22 @@
 - 💲 **Prix sur chaque objet**, avec les piles comptées (`2` × $6.9K = **$14K**).
 - 🔑 **Clés repérées**, avec ce qu'elles ouvrent.
 - 📋 **Panneau Collections** : ce que tu as, ce qui manque, et le gain par rapport à la revente.
-- ⚡ **Automatique** : le scan se lance dès qu'un inventaire est ouvert et s'efface à la fermeture.
+- ⚡ **Automatique** : le scan se lance dès qu'un inventaire est ouvert et s'efface à la fermeture. Aucun réglage au premier lancement, et ça s'adapte tout seul si tu changes de résolution.
+- ⚙️ **Menu de réglages** (**F1** ou l'icône près de l'horloge) : choisis les caisses à encadrer (or, violet, vert), les clés, les prix, les quantités et le panneau.
 
 | Objets à garder | Panneau | Clés |
 |---|---|---|
 | ![](docs/img/items.jpg) | ![](docs/img/panel.jpg) | ![](docs/img/key.jpg) |
 
+<p align="center"><img src="docs/img/menu.png" width="420" alt="Menu de réglages"></p>
+
 ## Installation
 
 1. Télécharge le zip depuis la page **[Releases](../../releases/latest)**.
 2. Dézippe-le et lance **`RobRunHelper.exe`**. Il n'y a rien d'autre à installer.
-3. En jeu (mode **borderless**), ouvre un inventaire avec un objet de collection ou une clé visible, puis appuie une fois sur **F7** pour calibrer.
+3. En jeu (mode **borderless**), ouvre un inventaire. Le helper se règle tout seul et affiche « Prêt ! ».
 
-C'est tout. **F9** met en pause, **Ctrl+F12** quitte.
+C'est tout. **F1** ouvre les réglages, **F9** met en pause, **Ctrl+F12** quitte.
 
 ## Sécurité
 

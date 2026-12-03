@@ -56,3 +56,36 @@ def test_key_note_and_boxes():
     head, key = boxes
     assert head.kind == "set" and head.badge == "150K" and head.price == 2 * d.items["ds-max-headphones"].sell
     assert (head.w, head.h) == (200, 100) and key.kind == "key" and key.note.startswith("Coffre")
+
+
+def test_tier_toggles():
+    from robrun_helper.render import tier_key
+    assert [tier_key(v) for v in (500_000, 150_000, 50_000)] == ["or", "violet", "vert"]
+    d = mini()
+    cfg = Config()
+    cfg.cell_px = 100
+    dets = [Detection("ds-max-headphones", 10, 10, 60, 60, 1), Detection("skydragon-lighter", 300, 10, 60, 60, 1)]
+    assert sorted(b.badge for b in boxes_for(dets, d, cfg) if b.kind == "set") == ["150K", "500K"]
+    cfg.tiers = {"or": False, "violet": True, "vert": True}
+    kinds = {b.badge or b.kind for b in boxes_for(dets, d, cfg)}
+    assert "500K" not in kinds and "150K" in kinds          # gold off: the lighter only keeps its price tag
+    assert all(v.crate_value < 500_000 for v in panel_for(dets, d, tiers=cfg.tiers))
+    cfg.tiers = {"or": False, "violet": False, "vert": False}
+    assert not [b for b in boxes_for(dets, d, cfg) if b.kind == "set"]
+    assert panel_for(dets, d, tiers=cfg.tiers) == []
+
+
+def test_old_config_gets_new_options(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    (tmp_path / "RobRunHelper").mkdir()
+    Config.path().write_text(json.dumps({"version": 2, "scale": 1.3, "hotkeys": {"scan": "ctrl+F8"},
+                                         "tiers": {"vert": False}}), "utf-8")
+    c = Config.load()
+    assert c.scale == 1.3 and c.hotkeys["scan"] == "ctrl+F8" and c.hotkeys["settings"] == "F1"
+    assert c.tiers == {"or": True, "violet": True, "vert": False} and c.show_panel
+
+
+def test_app_icon():
+    from robrun_helper.branding import app_icon
+    im = app_icon(64)
+    assert im.size == (64, 64) and im.getpixel((32, 32))[3] == 255 and im.getpixel((0, 0))[3] == 0

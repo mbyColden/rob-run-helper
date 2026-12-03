@@ -42,14 +42,19 @@ jobs:
 
       # Nuitka compiles the Python code to a native program. A "standalone" folder
       # (not a self-extracting single file) triggers far fewer antivirus false positives.
+      - name: App icon
+        run: python -m robrun_helper.branding RobRunHelper.ico
+
       - name: Build with Nuitka
         run: >
           python -m nuitka run_helper.py
           --standalone
           --assume-yes-for-downloads
-          --windows-console-mode=force
+          --windows-console-mode=disable
+          --windows-icon-from-ico=RobRunHelper.ico
+          --enable-plugin=tk-inter
+          --include-module=pystray._win32
           --include-package-data=robrun_helper
-          --nofollow-import-to=tkinter
           --nofollow-import-to=pytest
           --output-dir=build
           --output-filename=RobRunHelper.exe
@@ -73,7 +78,9 @@ jobs:
           "zip=$name.zip" >> $env:GITHUB_OUTPUT
           "hash=$hash" >> $env:GITHUB_OUTPUT
 
+      # GitHub only offers attestations on public repositories (for personal accounts)
       - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v1
         with:
           subject-path: ${{ steps.pkg.outputs.zip }}

@@ -2,21 +2,29 @@
 
 [← Retour au README](../README.md)
 
-## Première fois : calibrer (une seule fois)
+## Premier lancement
 
-1. En jeu, ouvre un inventaire où se trouve **au moins un objet de collection ou une clé**.
-2. Appuie sur **F7**. Ça prend jusqu'à une minute, puis le message « Calibré ! » s'affiche.
+Lance le helper, puis ouvre n'importe quel inventaire en jeu (même vide). Il mesure la grille, en déduit la taille des objets et apprend l'aspect du bouton « ESC FERMER », qui lui sert à savoir quand un inventaire est ouvert. Le message « Prêt ! » s'affiche après quelques secondes.
 
-L'outil apprend alors la taille des objets, la taille des cases et l'aspect du bouton « ESC FERMER », qui lui sert à savoir quand un inventaire est ouvert. C'est enregistré : à refaire seulement si tu changes de résolution, d'échelle d'interface ou de langue.
+Si tu changes de résolution, il recommence tout seul. Si quelque chose semble décalé, clique sur **Recalibrer** dans les réglages (ou **F7**) avec un inventaire ouvert.
+
+## Réglages (F1)
+
+Le menu s'ouvre avec **F1** ou en double-cliquant sur l'icône près de l'horloge. Chaque changement s'applique tout de suite et est gardé pour la prochaine fois.
+
+- **Collections à encadrer** : or (caisses à 500K), violet (150K), vert (50K), et le panneau des collections. Un objet d'une caisse désactivée garde seulement son prix.
+- **Affichage** : clés, prix de tous les objets, quantités des piles, et un prix minimum pour masquer les petits prix.
+- **Détection** : scan automatique, et la sensibilité (« Large » trouve plus d'objets, « Prudente » se trompe moins).
 
 ## Touches
 
 | Touche | Action |
 |---|---|
+| **F1** | Ouvre les réglages |
 | **F9** | Met en pause ou relance le scan automatique |
 | **F8** | Scan manuel immédiat |
 | **F10** | Efface l'affichage |
-| **F7** | Calibrer |
+| **F7** | Recalibrer |
 | **F6** | Enregistre une capture d'écran (pratique pour me signaler un oubli ou une erreur) |
 | **Ctrl+F12** | Quitter |
 
@@ -28,24 +36,23 @@ L'outil apprend alors la taille des objets, la taille des cases et l'aspect du b
 - `start.bat keys` liste toutes les clés et ce qu'elles ouvrent.
 - `start.bat test capture.png` lance la reconnaissance sur une capture et crée `capture-marked.png`.
 
-## Réglages
+## Réglages avancés
 
-Les réglages sont dans `%LOCALAPPDATA%\RobRunHelper\config.json`, créé au premier lancement :
+Tout est dans `%LOCALAPPDATA%\RobRunHelper\config.json` (bouton **Dossier** du menu). Le menu couvre l'essentiel ; ces options-là sont seulement dans le fichier :
 
-- `threshold` (0.80) vaut pour les objets de collection et les clés. Monte-le à 0.85 en cas de faux cadres, baisse-le à 0.75 si des objets sont oubliés.
-- `other_threshold` (0.85) est le même réglage pour les prix des autres objets. Il est plus strict pour éviter d'afficher un mauvais prix.
-- `show_all_prices` (true) affiche le petit prix sur tous les objets. `min_price_to_show` masque les prix en dessous d'un montant.
-- `read_stacks` (true) active la lecture des quantités.
-- `scan_interval` (0.4) est la pause entre deux scans quand un inventaire est ouvert.
-- `scan_area` est la zone d'écran scannée, en fractions de l'écran. `region` force une zone en pixels.
-- `panel_x`, `panel_y` placent le panneau des collections. `ui_scale` règle la taille des étiquettes et du panneau (par défaut, elle s'adapte à la hauteur de l'écran).
+- `other_threshold` (0.85) : sensibilité pour les prix des objets hors collection, plus stricte pour éviter un mauvais prix.
+- `scan_interval` (0.4) : pause entre deux scans quand un inventaire est ouvert.
+- `scan_area` : zone d'écran scannée, en fractions de l'écran. `region` force une zone en pixels.
+- `panel_x`, `panel_y` placent le panneau des collections. `ui_scale` règle la taille des étiquettes et du panneau.
 - `hotkeys` permet de changer les touches, par exemple `"scan": "ctrl+F8"`.
+
+En cas de souci, le journal `helper.log` est dans le même dossier.
 
 ## Limites connues
 
 - La reconnaissance se fait par l'icône. Des objets qui ont exactement le même dessin, comme les 14 clés de coffre qui ne diffèrent que par la couleur, peuvent parfois être confondus.
 - Un objet à moitié caché, par exemple pendant que tu le déplaces, n'est pas reconnu tant qu'il n'est pas posé.
-- Avec les prix de tous les objets, un scan prend environ une seconde sur un PC de jeu, donc l'affichage suit avec un léger retard. Mettre `show_all_prices` à false le rend environ 3 fois plus rapide.
+- Avec les prix de tous les objets, un scan prend environ une seconde sur un PC de jeu, donc l'affichage suit avec un léger retard. Désactiver « Prix de tous les objets » le rend environ 3 fois plus rapide.
 
 ## Vérifier le `.exe` toi-même
 
@@ -62,7 +69,7 @@ Le `.exe` n'est pas (encore) signé numériquement. Windows SmartScreen peut don
 
 1. Installe **Python 3.10+** depuis https://www.python.org/downloads/ et coche « Add python.exe to PATH ».
 2. Télécharge le dépôt (*Code* → *Download ZIP*) et dézippe-le.
-3. Double-clique sur `start.bat`. Au premier lancement, il installe numpy, opencv, mss et pillow.
+3. Double-clique sur `start.bat`. Au premier lancement, il installe numpy, opencv, mss, pillow et pystray.
 
 ## Pour les développeurs
 
