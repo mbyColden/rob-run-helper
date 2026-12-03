@@ -2,12 +2,13 @@
 # publishes it on the Releases page, with a SHA-256 checksum and a signed build
 # provenance attestation (proof that the file was built from this repository).
 #
-# To publish a version:  git tag v1.0.0 && git push origin v1.0.0
+# To publish a version: on GitHub, Releases > "Draft a new release", create a tag
+# like v1.0.0 and click "Publish release". This workflow then builds and attaches the app.
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -81,6 +82,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          append_body: true
           files: |
             ${{ steps.pkg.outputs.zip }}
             ${{ steps.pkg.outputs.zip }}.sha256
