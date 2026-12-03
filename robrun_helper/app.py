@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import threading
 import time
@@ -11,22 +12,24 @@ from pathlib import Path
 import numpy as np
 
 from .data import GameData, ItemInfo, app_dir, fmt_money  # noqa: F401
-from .detect import Detection, Scanner, load_template
+from .detect import CELL_TO_ICON, Detection, Scanner, load_template
 from .icons import ensure_icons
-from .render import KEY as KEY_RGB, Box, SetRow, SetView, k, tier_rgb
+from .render import KEY as KEY_RGB, Box, SetRow, SetView, k, tier_key, tier_rgb
+
+log = logging.getLogger("robrun")
 from .stacks import estimate_cell_px, read_count
-
-# crate tiers -> box colour
-
 
 @dataclass
 class Config:
-    version: int = 2
+    version: int = 3
     monitor: int = 1                 # 1 = primary monitor (mss numbering)
     region: list[int] | None = None  # [x, y, w, h] in pixels; overrides scan_area
     scan_area: list[float] = field(default_factory=lambda: [0.22, 0.08, 0.78, 0.80])  # fraction of screen
-    scale: float | None = None       # set by calibration (F7)
-    cell_px: float | None = None     # inventory cell size, set by calibration
+    scale: float | None = None       # icon scale, found automatically the first time an inventory is open
+    cell_px: float | None = None     # inventory cell size in pixels, found with the scale
+    calib_size: list[int] | None = None  # screen size the two values above were found at
+    tiers: dict = field(default_factory=lambda: {"or": True, "violet": True, "vert": True})  # crates to highlight
+    show_panel: bool = True          # collections panel on the left
     read_stacks: bool = True         # read stack sizes (the small numbers) for stackable items
     threshold: float = 0.80          # collection items + keys: raise if wrong boxes, lower if missed
     other_threshold: float = 0.85    # every other item (price tags only): stricter to avoid wrong prices
@@ -41,7 +44,8 @@ class Config:
     panel_x: int = 24                # where the collections panel goes (pixels)
     panel_y: int = 330
     hotkeys: dict = field(default_factory=lambda: {
-        "scan": "F8", "auto": "F9", "clear": "F10", "calibrate": "F7", "debug": "F6", "quit": "ctrl+F12"})
+        "scan": "F8", "auto": "F9", "clear": "F10", "calibrate": "F7", "debug": "F6", "quit": "ctrl+F12",
+        "settings": "F1"})
 
     @classmethod
     def path(cls) -> Path:
@@ -58,11 +62,16 @@ class Config:
                         raw.pop(k, None)
                 c = cls()
                 for k, v in raw.items():
-                    if hasattr(c, k):
+                    if k == "hotkeys" and isinstance(v, dict):
+                        c.hotkeys.update(v)  # keep defaults for keys added in newer versions
+                    elif k == "tiers" and isinstance(v, dict):
+                        c.tiers.update(v)
+                    elif hasattr(c, k):
                         setattr(c, k, v)
+                c.version = cls.version
                 return c
             except Exception as e:
-                print(f"[config] could not read {p}: {e}; using defaults")
+                log.warning("could not read %s: %s; using defaults", p, e)
         c = cls()
         c.save()
         return c
@@ -71,10 +80,16 @@ class Config:
         self.path().write_text(json.dumps(asdict(self), indent=2), "utf-8")
 
 
-def describe(item: ItemInfo) -> tuple[str, str]:
+def enabled_set(item: ItemInfo, tiers: dict | None = None):
+    """Most profitable collection set of the item among the crate tiers switched on (None if none)."""
+    sets = [s for s, _ in item.sets if tiers is None or tiers.get(tier_key(s.crate_value), True)]
+    return max(sets, key=lambda s: s.gain, default=None)
+
+
+def describe(item: ItemInfo, tiers: dict | None = None) -> tuple[str, str]:
     """(short badge, longer description)."""
-    if item.sets:
-        best = item.best_set
+    best = enabled_set(item, tiers)
+    if best is not None:
         qty = max(q for s, q in item.sets if s is best)
         need = f" (il en faut {qty})" if qty > 1 else ""
         return k(best.crate_value), f"{item.name}{need} · se vend {fmt_money(item.sell)}"
@@ -97,15 +112,16 @@ def key_note(text: str) -> str:
     return t.replace(" in the ", " · ").replace(" in ", " · ")
 
 
-def panel_for(dets: list[Detection], data: GameData, limit: int = 6) -> list[SetView]:
-    """Collection sets touched by what's on screen, most complete first."""
+def panel_for(dets: list[Detection], data: GameData, limit: int = 6, tiers: dict | None = None) -> list[SetView]:
+    """Collection sets touched by what's on screen, most complete first (only the tiers switched on)."""
     counts: dict[str, int] = {}
     for d in dets:
         counts[d.slug] = counts.get(d.slug, 0) + max(1, d.count)
     touched = {}
     for slug in counts:
         for s, _ in data.items[slug].sets:
-            touched[s.id] = s
+            if tiers is None or tiers.get(tier_key(s.crate_value), True):
+                touched[s.id] = s
     views = []
     for s in touched.values():
         rows = [SetRow(data.items[slug].name if slug in data.items else slug, counts.get(slug, 0), q,
@@ -148,9 +164,10 @@ def boxes_for(dets: list[Detection], data: GameData, cfg: Config) -> list[Box]:
             x, y, bw, bh = d.x - pad, d.y - pad, d.w + 2 * pad, d.h + 2 * pad
         total = it.sell * max(1, d.count)
         price = total if (cfg.show_all_prices and it.sell and total >= cfg.min_price_to_show) else 0
-        if it.sets:
-            badge, _ = describe(it)
-            out.append(Box(x, y, bw, bh, "set", tier_rgb(it.best_set.crate_value), badge, price, d.count))
+        best = enabled_set(it, cfg.tiers)
+        if best is not None:
+            badge, _ = describe(it, cfg.tiers)
+            out.append(Box(x, y, bw, bh, "set", tier_rgb(best.crate_value), badge, price, d.count))
         elif it.is_key and cfg.show_keys:
             badge, note = describe(it)
             out.append(Box(x, y, bw, bh, "key", KEY_RGB, badge, price, d.count, note))
@@ -200,6 +217,10 @@ class InventoryGate:
 
 
 class App:
+    """Ties it together: screen capture, recognition, overlay, settings window, tray icon, hotkeys."""
+    AUTO_SETUP_EVERY = 1.5   # seconds between grid checks while not set up yet
+    REGATE_EVERY = 3.0       # seconds between grid checks while the learned gate says "closed"
+
     def __init__(self, cfg: Config, data: GameData, scanner: Scanner, calib_scanner: Scanner):
         import mss
         self.cfg, self.data, self.scanner, self.calib_scanner = cfg, data, scanner, calib_scanner
@@ -212,7 +233,45 @@ class App:
         self.auto = cfg.continuous
         self.busy = threading.Lock()
         self.gate = InventoryGate(cfg.inventory_anchor, app_dir() / "inventory-anchor.png")
+        self.settings = None
+        self.tray = None
+        self._icons: dict = {}
+        self._last_dets: list[Detection] = []
+        self._last_img = None
+        size = [self.monitor["width"], self.monitor["height"]]
+        if cfg.calib_size and cfg.calib_size != size:
+            # resolution changed: what was learned no longer fits, so it is found again automatically
+            log.info("screen size changed from %s to %s: setting up again", cfg.calib_size, size)
+            self.forget_setup()
+        self.scanner.skip = set() if cfg.show_all_prices else set(self.scanner.strict)
 
+    # -- state -------------------------------------------------------------------------
+    @property
+    def ready(self) -> bool:
+        return bool(self.scanner.scale and self.cfg.cell_px)
+
+    def state_text(self) -> str:
+        W, H = self.monitor["width"], self.monitor["height"]
+        if not self.ready:
+            return f"Configuration automatique : ouvre un inventaire en jeu · {W}×{H}"
+        if not self.auto:
+            return "En pause"
+        return f"Actif · cases de {self.cfg.cell_px:.0f} px · {W}×{H}"
+
+    def forget_setup(self):
+        self.cfg.scale = self.cfg.cell_px = self.cfg.calib_size = None
+        self.scanner.scale = None
+        self.gate.ref = None
+        try:
+            self.gate.ref_path.unlink()
+        except OSError:
+            pass
+        self.cfg.save()
+
+    def toast(self, text: str, color="#e8e6e3", ms: int = 2500):
+        self.overlay.call(self.overlay.status, text, color, ms)
+
+    # -- capture -----------------------------------------------------------------------
     def scan_rect(self) -> dict:
         mon = self.monitor
         if self.cfg.region:
@@ -229,107 +288,250 @@ class App:
             shot = np.asarray(s.grab(mon))[:, :, :3]  # BGRA -> BGR
         return np.ascontiguousarray(shot), (mon["left"], mon["top"])
 
+    def _grab_full(self):
+        full, _ = self.grab(dict(self.monitor))
+        r = self.scan_rect()
+        ox, oy = r["left"] - self.monitor["left"], r["top"] - self.monitor["top"]
+        return full, full[oy:oy + r["height"], ox:ox + r["width"]]
+
+    def _grid_cell(self, img) -> float | None:
+        cell = estimate_cell_px(img)
+        H = self.monitor["height"]
+        return cell if cell and 0.03 * H <= cell <= 0.12 * H else None
+
+    # -- scanning ----------------------------------------------------------------------
     def scan(self):
         if not self.busy.acquire(blocking=False):
             return
         try:
-            if not self.scanner.scale:
-                self.overlay.call(self.overlay.status, "Pas calibré : ouvre un inventaire avec un objet de collection ou une clé visible, puis appuie sur "
-                                  + self.cfg.hotkeys["calibrate"], "#ffb02e", 5000)
+            if not self.ready:
+                self.toast("Pas encore configuré : ouvre un inventaire en jeu, la configuration est automatique.", "#ffb02e", 4000)
                 return
             t0 = time.perf_counter()
             img, off = self.grab()
             dets = self.scanner.scan(img, off)
             if self.cfg.read_stacks:
                 attach_counts(dets, img, off, self.data, self.cfg.cell_px)
-            boxes = boxes_for(dets, self.data, self.cfg)
-            panel = panel_for(dets, self.data)
+            self._last_dets = dets
+            self.redraw()
             ms = (time.perf_counter() - t0) * 1000
-            self.overlay.call(self.overlay.draw, boxes, panel)
             if not self.auto:
-                self.overlay.call(self.overlay.status, f"{len(boxes)} objets reconnus ({ms:.0f} ms)", "#e8e6e3", 1500)
+                self.toast(f"{len(dets)} objets reconnus ({ms:.0f} ms)", "#e8e6e3", 1500)
         except Exception as e:
-            self.overlay.call(self.overlay.status, f"Erreur de scan : {e}", "#f87171", 5000)
+            log.exception("scan failed")
+            self.toast(f"Le scan a échoué ({e.__class__.__name__}). Détails dans helper.log.", "#f87171", 5000)
         finally:
             self.busy.release()
 
+    def redraw(self):
+        """Draws the last scan again with the current settings (used when a setting changes)."""
+        dets = self._last_dets
+        boxes = boxes_for(dets, self.data, self.cfg)
+        panel = panel_for(dets, self.data, tiers=self.cfg.tiers) if self.cfg.show_panel else []
+        self.overlay.call(self.overlay.draw, boxes, panel)
+
+    def clear(self):
+        self._last_dets = []
+        self.overlay.call(self.overlay.clear)
+
+    # -- setup -------------------------------------------------------------------------
+    def auto_setup(self, full=None, img=None, quiet=False) -> bool:
+        """Learns everything from one look at an open inventory: cell size, icon scale and
+        the "ESC FERMER" corner. Works with an empty inventory too. Returns True on success."""
+        if full is None:
+            full, img = self._grab_full()
+        cell = self._grid_cell(img)
+        if not cell:
+            return False
+        scale, score = self.calib_scanner.auto_calibrate(img, cell)
+        self.cfg.scale, self.cfg.cell_px = round(scale, 4), round(cell, 1)
+        self.cfg.calib_size = [self.monitor["width"], self.monitor["height"]]
+        self.scanner.scale = self.cfg.scale
+        self.gate.learn(full, self.monitor)
+        self.cfg.save()
+        log.info("auto setup: cell %.1f px, scale %.4f (item score %.2f)", cell, scale, score)
+        if not quiet:
+            self.toast("Prêt ! Le helper s'affiche dès qu'un inventaire est ouvert.", "#4ade80", 5000)
+        self.refresh_settings()
+        return True
+
     def calibrate(self):
+        """F7 / "Recalibrer": the automatic setup, with the slower full search as a fallback."""
         with self.busy:
-            self.overlay.call(self.overlay.clear)
-            self.overlay.call(self.overlay.status, "Calibrage... garde l'inventaire ouvert (jusqu'à 1 minute)", "#ffb02e", 0)
-            full, _ = self.grab(dict(self.monitor))
-            r = self.scan_rect()
-            ox, oy = r["left"] - self.monitor["left"], r["top"] - self.monitor["top"]
-            img = full[oy:oy + r["height"], ox:ox + r["width"]]
-            scale, score = self.calib_scanner.calibrate(img)
+            self.clear()
+            self.toast("Calibrage... garde l'inventaire ouvert", "#ffb02e", 0)
+            full, img = self._grab_full()
+            if self.auto_setup(full, img):
+                return
+            scale, score = self.calib_scanner.calibrate(img, log=log.info)
             if score < 0.7:
-                self.overlay.call(self.overlay.status,
-                                  f"Calibrage incertain (score {score:.2f}). Vérifie qu'un objet de collection ou une clé est visible et réessaie.",
-                                  "#f87171", 6000)
+                self.toast("Aucun inventaire reconnu. Ouvre un inventaire en jeu, puis réessaie.", "#f87171", 6000)
                 return
             self.cfg.scale = round(scale, 4)
             self.scanner.scale = self.cfg.scale
-            cell = estimate_cell_px(img)
-            self.cfg.cell_px = round(cell or 1.41 * scale * self.scanner.icon_cell_px, 1)
+            self.cfg.cell_px = round(CELL_TO_ICON * scale * self.scanner.icon_cell_px, 1)
+            self.cfg.calib_size = [self.monitor["width"], self.monitor["height"]]
             self.cfg.save()
             self.gate.learn(full, self.monitor)
-            self.overlay.call(self.overlay.status, f"Calibré ! Le scan se lance tout seul dès qu'un inventaire est ouvert.", "#4ade80", 4000)
+            self.toast("Calibré ! Le helper s'affiche dès qu'un inventaire est ouvert.", "#4ade80", 4000)
+            self.refresh_settings()
 
-    def toggle_auto(self):
-        self.auto = not self.auto
-        self.overlay.call(self.overlay.status, "Scan auto ACTIVÉ" if self.auto else "Scan auto EN PAUSE", "#e8e6e3", 1500)
-        if not self.auto:
-            self.overlay.call(self.overlay.clear)
+    def request_calibrate(self):
+        threading.Thread(target=self.calibrate, daemon=True).start()
+
+    # -- loop --------------------------------------------------------------------------
+    def _inventory_open(self) -> bool:
+        try:
+            anchor, _ = self.grab(self.gate.rect(self.monitor, InventoryGate.PAD))
+            return self.gate.is_open(anchor)
+        except Exception:
+            return False
 
     def _loop(self):
-        """Scan continuously while an inventory is open; idle (cheap check only) otherwise."""
+        """Scan continuously while an inventory is open; cheap checks only otherwise."""
         was_open = False
+        last_check = 0.0
         while True:
-            if not self.auto or not self.scanner.scale:
-                time.sleep(0.3)
-                continue
             try:
-                anchor, _ = self.grab(self.gate.rect(self.monitor, InventoryGate.PAD))
-                is_open = self.gate.is_open(anchor)
+                if not self.auto:
+                    time.sleep(0.3)
+                    continue
+                now = time.monotonic()
+                if not self.ready:
+                    if now - last_check >= self.AUTO_SETUP_EVERY:
+                        last_check = now
+                        with self.busy:
+                            self.auto_setup()
+                    time.sleep(0.2)
+                    continue
+                is_open = self._inventory_open()
+                if not is_open and now - last_check >= self.REGATE_EVERY:
+                    # self-healing: the grid is on screen but the learned corner doesn't match
+                    # (other language, moved UI...): learn the corner again
+                    last_check = now
+                    full, img = self._grab_full()
+                    cell = self._grid_cell(img)
+                    if cell and abs(cell - self.cfg.cell_px) <= 0.05 * self.cfg.cell_px:
+                        log.info("grid visible but gate closed: learning the gate again")
+                        self.gate.learn(full, self.monitor)
+                        is_open = True
+                if is_open:
+                    self.scan()
+                    was_open = True
+                    time.sleep(self.cfg.scan_interval)
+                else:
+                    if was_open:
+                        self.clear()
+                        was_open = False
+                    time.sleep(0.2)
             except Exception:
-                is_open = False
-            if is_open:
-                self.scan()
-                was_open = True
-                time.sleep(self.cfg.scan_interval)
-            else:
-                if was_open:
-                    self.overlay.call(self.overlay.clear)
-                    was_open = False
-                time.sleep(0.2)
+                log.exception("loop error")
+                time.sleep(1)
+
+    # -- actions -----------------------------------------------------------------------
+    def toggle_auto(self):
+        self.auto = not self.auto
+        self.toast("Scan auto ACTIVÉ" if self.auto else "Scan auto EN PAUSE", "#e8e6e3", 1500)
+        if not self.auto:
+            self.clear()
+        self.refresh_settings()
+        self.update_tray()
+
+    def settings_changed(self):
+        """Called by the settings window after any change: save, apply, redraw."""
+        self.cfg.save()
+        self.scanner.threshold = self.cfg.threshold
+        self.scanner.skip = set() if self.cfg.show_all_prices else set(self.scanner.strict)
+        self.redraw()
 
     def debug_shot(self):
         import cv2
         img, _ = self.grab(dict(self.monitor))
         p = app_dir() / f"screenshot-{time.strftime('%Y%m%d-%H%M%S')}.png"
         cv2.imwrite(str(p), img)
-        self.overlay.call(self.overlay.status, f"Capture enregistrée : {p}", "#e8e6e3", 4000)
+        self.toast(f"Capture enregistrée : {p}", "#e8e6e3", 4000)
 
+    def open_settings(self):
+        self.overlay.call(self._open_settings)
+
+    def _open_settings(self):
+        if self.settings is not None:
+            self.settings.show()
+
+    def refresh_settings(self):
+        if self.settings is not None:
+            self.overlay.call(self.settings.refresh)
+
+    def quit(self):
+        if self.tray is not None:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+        self.overlay.call(self.overlay.quit)
+
+    # -- icons / tray ------------------------------------------------------------------
+    def icon_photo(self, master, size: int = 32):
+        """App icon as a Tk image (kept alive by this App)."""
+        from PIL import ImageTk
+        from .branding import app_icon
+        key = (str(master), size)
+        if key not in self._icons:
+            self._icons[key] = ImageTk.PhotoImage(app_icon(size), master=master)
+        return self._icons[key]
+
+    def start_tray(self):
+        try:
+            import pystray
+        except ImportError:
+            log.info("pystray not installed: no tray icon")
+            return
+        from .branding import app_icon
+        menu = pystray.Menu(
+            pystray.MenuItem("Réglages", lambda: self.open_settings(), default=True),
+            pystray.MenuItem("Scan automatique", lambda: self.toggle_auto(), checked=lambda _: self.auto),
+            pystray.MenuItem("Recalibrer", lambda: self.request_calibrate()),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quitter", lambda: self.quit()),
+        )
+        self.tray = pystray.Icon("RobRunHelper", app_icon(64), "ROB RUN helper", menu)
+        threading.Thread(target=self.tray.run, daemon=True).start()
+
+    def update_tray(self):
+        if self.tray is not None:
+            try:
+                self.tray.update_menu()
+            except Exception:
+                pass
+
+    # -- run ---------------------------------------------------------------------------
     def run(self):
         from .hotkeys import HotkeyThread
         hk = self.cfg.hotkeys
         actions = {
             hk["scan"]: lambda: threading.Thread(target=self.scan, daemon=True).start(),
             hk["auto"]: self.toggle_auto,
-            hk["clear"]: lambda: (setattr(self, "auto", False), self.overlay.call(self.overlay.clear)),
-            hk["calibrate"]: lambda: threading.Thread(target=self.calibrate, daemon=True).start(),
+            hk["clear"]: lambda: (setattr(self, "auto", False), self.clear(), self.refresh_settings()),
+            hk["calibrate"]: self.request_calibrate,
             hk["debug"]: lambda: threading.Thread(target=self.debug_shot, daemon=True).start(),
-            hk["quit"]: lambda: self.overlay.call(self.overlay.quit),
+            hk["settings"]: self.open_settings,
+            hk["quit"]: self.quit,
         }
         HotkeyThread(actions).start()
         threading.Thread(target=self._loop, daemon=True).start()
-        if self.scanner.scale:
-            msg = (f"ROB RUN helper prêt : scan automatique dès qu'un inventaire est ouvert. "
-                   f"{hk['auto']} pause · {hk['calibrate']} recalibrer · {hk['quit']} quitter")
+        self.start_tray()
+        if self.ready:
+            msg = (f"ROB RUN helper actif · {hk['settings']} réglages · {hk['auto']} pause · {hk['quit']} quitter")
         else:
-            msg = f"ROB RUN helper : ouvre un inventaire avec un objet de collection ou une clé visible, puis appuie une fois sur {hk['calibrate']}"
-        self.overlay.call(self.overlay.status, msg, "#4ade80", 8000)
-        self.overlay.run()
+            msg = f"ROB RUN helper lancé · ouvre un inventaire en jeu, la configuration est automatique · {hk['settings']} réglages"
+        self.toast(msg, "#4ade80", 8000)
+
+        def on_root(root):
+            from .settings import SettingsWindow
+            self.settings = SettingsWindow(root, self)
+            if not self.cfg.calib_size and not self.cfg.scale:  # very first launch: show the menu once
+                root.after(600, self.settings.show)
+        self.overlay.run(on_root)
 
 
 def set_dpi_aware():
@@ -344,9 +546,13 @@ def set_dpi_aware():
                 pass
 
 
-def build_scanners(data: GameData, cfg: Config, log=print) -> tuple[Scanner, Scanner]:
-    """(scanner used while playing, smaller scanner used for calibration)."""
-    watched = data.watched_items(all_items=cfg.show_all_prices)
+def build_scanners(data: GameData, cfg: Config, log=log.info) -> tuple[Scanner, Scanner]:
+    """(scanner used while playing, smaller scanner used for setup).
+
+    The main scanner always knows every item so that "prices on every item" can be
+    switched on and off live; when it's off, those items are skipped (Scanner.skip).
+    """
+    watched = data.watched_items(all_items=True)
     paths = ensure_icons(watched, log=log)
     templates = [load_template(i.slug, paths[i.slug], i.cells) for i in watched if i.slug in paths]
     templates = [t for t in templates if t is not None]

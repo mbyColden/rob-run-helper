@@ -15,6 +15,11 @@ from PIL import Image
 
 MIN_TEMPLATE_PX = 36   # work resolution aims for 1x1 icons about this big
 MAX_PER_TEMPLATE = 24  # max hits of the same item in one scan
+# inventory cell size / icon size per cell (MetaForge icons), measured on real screenshots
+CELL_TO_ICON = 1.408
+# each icon is also tried slightly smaller and bigger, so a scale that's a bit off still matches
+SCALE_STEPS = (0.97, 1.0, 1.03)
+COARSE_MARGIN = 0.25  # how much lower than the threshold a half-resolution hit may score to be looked at
 
 
 @dataclass
@@ -86,6 +91,7 @@ class Scanner:
         self.templates = [t for t in templates if t is not None]
         self.strict = strict or set()
         self.strict_threshold = strict_threshold
+        self.skip: set[str] = set()  # items not looked for right now (settings)
         self.scale = scale
         self.threshold = threshold
         self.color_threshold = color_threshold
@@ -104,15 +110,18 @@ class Scanner:
         if key not in self._cache:
             prepared = []
             for t in self.templates:
-                full_bgr, full_mask = _resize(t, scale)
-                small_bgr, small_mask = _resize(t, scale * f)
-                gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+                variants = []  # same icon at slightly different sizes: absorbs small scale errors
+                for rel in SCALE_STEPS:
+                    full_bgr, full_mask = _resize(t, scale * rel)
+                    small_bgr, small_mask = _resize(t, scale * rel * f)
+                    variants.append((cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY), small_mask, full_bgr, full_mask))
+                gray, small_mask = variants[len(SCALE_STEPS) // 2][:2]
                 if small_mask.sum() < 12:
                     continue
                 cg = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
                 cm = (cv2.resize(small_mask * 255, (cg.shape[1], cg.shape[0]), interpolation=cv2.INTER_AREA) > 128).astype(np.uint8)
                 coarse = (cg, cm) if min(cg.shape) >= 8 and cm.sum() >= 12 else None
-                prepared.append((t, gray, small_mask, full_bgr, full_mask, coarse))
+                prepared.append((t, variants, coarse))
             self._cache = {key: prepared}  # keep only the current scale
         return self._cache[key]
 
@@ -130,45 +139,57 @@ class Scanner:
         return out
 
     def _match_one(self, item, small_gray, coarse_gray, full_bgr, f, threshold, verify=True):
-        t, tg, tm, fb, fm, coarse = item
+        t, variants, coarse = item
         if t.slug in self.strict:
             threshold = max(threshold, self.strict_threshold)
+        tg = variants[len(variants) // 2][0]
         th, tw = tg.shape
         if small_gray.shape[0] < th or small_gray.shape[1] < tw:
             return []
         if coarse is not None:
-            # fast pass at half resolution, then refine each candidate locally
+            # fast pass at half resolution...
             cg, cm = coarse
             res = cv2.matchTemplate(coarse_gray, cg, cv2.TM_CCOEFF_NORMED, mask=cm)
-            cands = []
-            for cx, cy, _ in self._peaks(res, cg.shape[0], cg.shape[1], threshold - 0.2, MAX_PER_TEMPLATE * 2):
-                x1, y1 = max(0, cx * 2 - 4), max(0, cy * 2 - 4)
-                roi = small_gray[y1:y1 + th + 8, x1:x1 + tw + 8]
-                if roi.shape[0] < th or roi.shape[1] < tw:
-                    continue
-                r = np.nan_to_num(cv2.matchTemplate(roi, tg, cv2.TM_CCOEFF_NORMED, mask=tm), nan=0.0, posinf=0.0, neginf=0.0)
-                _, mx, _, loc = cv2.minMaxLoc(r)
-                if mx >= threshold:
-                    cands.append((x1 + loc[0], y1 + loc[1], float(mx)))
+            seeds = [(cx * 2, cy * 2) for cx, cy, _ in
+                     self._peaks(res, cg.shape[0], cg.shape[1], threshold - COARSE_MARGIN, MAX_PER_TEMPLATE * 2)]
         else:
-            res = cv2.matchTemplate(small_gray, tg, cv2.TM_CCOEFF_NORMED, mask=tm)
-            cands = self._peaks(res, th, tw, threshold, MAX_PER_TEMPLATE)
+            res = cv2.matchTemplate(small_gray, tg, cv2.TM_CCOEFF_NORMED, mask=variants[len(variants) // 2][1])
+            seeds = [(x, y) for x, y, _ in self._peaks(res, th, tw, threshold - 0.1, MAX_PER_TEMPLATE * 2)]
         out = []
-        H, W = fb.shape[:2]
-        for x0, y0, mx in cands[:MAX_PER_TEMPLATE * 2]:
-            X, Y = round(x0 / f), round(y0 / f)
-            score = mx
-            if verify:
-                patch = full_bgr[Y:Y + H, X:X + W]
-                if patch.shape[:2] != (H, W):
+        m = 6
+        mid = len(variants) // 2
+        for sx, sy in seeds:
+            # ...then refine each candidate locally. Promising ones are also tried at
+            # nearby sizes, and the best fit wins.
+            best = None
+            for i in [mid] + [j for j in range(len(variants)) if j != mid]:
+                if i != mid and (best is None or best.score < threshold - 0.08):
+                    break
+                vg, vm, fb, fm = variants[i]
+                vh, vw = vg.shape
+                x1, y1 = max(0, sx + (tw - vw) // 2 - m), max(0, sy + (th - vh) // 2 - m)
+                roi = small_gray[y1:y1 + vh + 2 * m, x1:x1 + vw + 2 * m]
+                if roi.shape[0] < vh or roi.shape[1] < vw:
                     continue
-                c = _masked_color_corr(patch, fb, fm)
-                if c < self.color_threshold:
+                r = np.nan_to_num(cv2.matchTemplate(roi, vg, cv2.TM_CCOEFF_NORMED, mask=vm), nan=0.0, posinf=0.0, neginf=0.0)
+                _, mx, _, loc = cv2.minMaxLoc(r)
+                if mx < threshold - 0.1:
                     continue
-                score = (score + c) / 2
-                if score < threshold:
-                    continue
-            out.append(Detection(t.slug, X, Y, W, H, score))
+                X, Y = round((x1 + loc[0]) / f), round((y1 + loc[1]) / f)
+                H, W = fb.shape[:2]
+                score = float(mx)
+                if verify:
+                    patch = full_bgr[Y:Y + H, X:X + W]
+                    if patch.shape[:2] != (H, W):
+                        continue
+                    c = _masked_color_corr(patch, fb, fm)
+                    if c < self.color_threshold:
+                        continue
+                    score = (score + c) / 2
+                if best is None or score > best.score:
+                    best = Detection(t.slug, X, Y, W, H, score)
+            if best is not None and best.score >= threshold:
+                out.append(best)
         return nms(out)[:MAX_PER_TEMPLATE]
 
     def _scan_at(self, bgr: np.ndarray, scale: float, threshold: float, verify=True) -> list[Detection]:
@@ -176,7 +197,7 @@ class Scanner:
         small = cv2.resize(bgr, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else bgr
         small_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         coarse_gray = cv2.resize(small_gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-        prepared = self._prepared(scale, f)
+        prepared = [it for it in self._prepared(scale, f) if it[0].slug not in self.skip]
         with ThreadPoolExecutor(self.workers) as ex:
             results = ex.map(lambda it: self._match_one(it, small_gray, coarse_gray, bgr, f, threshold, verify), prepared)
         dets = [d for r in results for d in r]
@@ -191,6 +212,27 @@ class Scanner:
             d.x += offset[0]
             d.y += offset[1]
         return dets
+
+    def auto_calibrate(self, bgr: np.ndarray, cell_px: float) -> tuple[float, float]:
+        """Scale from the measured cell size, refined on any item that is visible.
+
+        Works even with an empty inventory (then the cell size alone is used).
+        Returns (scale, best_score); best_score is 0 when nothing could refine it.
+        """
+        s0 = cell_px / (CELL_TO_ICON * self.icon_cell_px)
+
+        def fit(s: float) -> float:  # every confident hit counts, so several items have to agree
+            return sum(d.score for d in self._scan_at(bgr, s, threshold=0.75, verify=True))
+
+        # the grid alone is usually within 1-2 %; only move away from it when the items
+        # on screen clearly agree (one lone item is too noisy to overrule the grid)
+        best_s, best = s0, fit(s0)
+        for s in (s0 * 0.97, s0 * 1.03):
+            v = fit(s)
+            if v > best + 0.04:
+                best_s, best = s, v
+        top = max((d.score for d in self._scan_at(bgr, best_s, threshold=0.75)), default=0.0)
+        return best_s, top
 
     def calibrate(self, bgr: np.ndarray, lo: float = 0.15, hi: float = 2.0, log=print) -> tuple[float, float]:
         """Find the icon scale that best explains what's on screen.

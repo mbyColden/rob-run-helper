@@ -30,6 +30,14 @@ def tier_rgb(value: int) -> tuple[int, int, int]:
     return next(c for t, c in TIERS if value >= t)
 
 
+TIER_KEYS = ("or", "violet", "vert")  # same order as TIERS
+
+
+def tier_key(value: int) -> str:
+    """Crate value -> tier name used in the settings ('or', 'violet', 'vert')."""
+    return next(name for name, (t, _) in zip(TIER_KEYS, TIERS) if value >= t)
+
+
 @lru_cache(maxsize=64)
 def font(name: str, size: int) -> ImageFont.FreeTypeFont:
     try:

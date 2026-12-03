@@ -1,8 +1,11 @@
 """Global hotkeys via the Win32 RegisterHotKey API (no extra packages, no keyboard hooks)."""
 from __future__ import annotations
 
+import logging
 import sys
 import threading
+
+log = logging.getLogger("robrun")
 
 MODS = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8}
 MOD_NOREPEAT = 0x4000
@@ -34,7 +37,7 @@ class HotkeyThread(threading.Thread):
 
     def run(self):
         if sys.platform != "win32":
-            print("[hotkeys] global hotkeys only work on Windows")
+            log.info("global hotkeys only work on Windows")
             return
         import ctypes
         from ctypes import wintypes
@@ -45,11 +48,11 @@ class HotkeyThread(threading.Thread):
             if user32.RegisterHotKey(None, i, mods, vk):
                 ids[i] = fn
             else:
-                print(f"[hotkeys] could not register {combo} (already used by another app?)")
+                log.warning("could not register hotkey %s (already used by another app?)", combo)
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
             if msg.message == WM_HOTKEY and msg.wParam in ids:
                 try:
                     ids[msg.wParam]()
-                except Exception as e:
-                    print(f"[hotkeys] action failed: {e}")
+                except Exception:
+                    log.exception("hotkey action failed")

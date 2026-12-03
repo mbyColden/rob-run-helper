@@ -91,3 +91,19 @@ def test_inventory_gate(tmp_path):
         im = cv2.imread(str(FIX / n))
         assert g.is_open(im[r["top"]:r["top"] + r["height"], r["left"]:r["left"] + r["width"]])
         assert not g.is_open(im[50:50 + r["height"], 200:200 + r["width"]])
+
+
+@pytest.mark.parametrize("factor", [1.0, 0.75, 0.5625])  # 1440p, 1080p, 810p
+def test_auto_setup_any_resolution(scanner, factor):
+    """No calibration step: the grid gives the cell size, which gives the icon scale."""
+    from robrun_helper.stacks import estimate_cell_px
+    img = cv2.imread(str(FIX / "storage-full.png"))
+    if factor < 1:
+        img = cv2.resize(img, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+    H, W = img.shape[:2]
+    crop = img[int(.08 * H):int(.88 * H), int(.22 * W):W]
+    cell = estimate_cell_px(crop)
+    assert abs(cell - 101 * factor) <= 1.5
+    sc = Scanner(scanner.templates)
+    sc.scale, _ = sc.auto_calibrate(crop, cell)
+    assert {d.slug for d in sc.scan(crop)} == EXPECTED["storage-full.png"]

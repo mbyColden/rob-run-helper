@@ -184,27 +184,39 @@ class Overlay:
             return True
         return False
 
-    def run(self):
+    def run(self, on_root=None):
+        """Runs the window on this thread until quit(). A hidden Tk root drives the loop so
+        other windows (the settings) can live on the same thread; on_root(root) builds them."""
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        root.title("ROB RUN helper")
+        if on_root is not None:
+            on_root(root)
         if sys.platform == "win32":
             win = _LayeredWindow(self.mon["left"], self.mon["top"], self.mon["width"], self.mon["height"])
-            try:
-                while self._running:
-                    win.pump()
-                    if self._tick():
-                        win.show(self._frame())
-                    time.sleep(0.016)
-            finally:
-                win.close()
-        else:
-            self._run_tk_preview()
 
-    def _run_tk_preview(self):
+            def loop():
+                if not self._running:
+                    win.close()
+                    root.destroy()
+                    return
+                win.pump()
+                if self._tick():
+                    win.show(self._frame())
+                root.after(16, loop)
+        else:
+            loop = self._tk_preview(root)
+        loop()
+        root.mainloop()
+
+    def _tk_preview(self, root):
         """Non-Windows fallback, for development: shows the overlay over a dark background."""
         import tkinter as tk
         from PIL import Image, ImageTk
-        root = tk.Tk()
-        root.title("ROB RUN helper (preview)")
-        label = tk.Label(root, bd=0)
+        top = tk.Toplevel(root)
+        top.title("ROB RUN helper (preview)")
+        label = tk.Label(top, bd=0)
         label.pack()
 
         def loop():
@@ -217,6 +229,4 @@ class Overlay:
                 label.img = ImageTk.PhotoImage(bg)
                 label.configure(image=label.img)
             root.after(16, loop)
-
-        loop()
-        root.mainloop()
+        return loop
