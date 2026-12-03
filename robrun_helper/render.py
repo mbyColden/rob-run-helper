@@ -266,6 +266,7 @@ class MapMark:
     progress: float          # 0 right after the raid -> 1 when the delay is over
     title: str               # "Base 3"
     sub: str                 # "il y a 12 min" / "raidable ?"
+    count: int = 1           # >1: an area with several raided bases (zoomed-out map)
 
 
 @dataclass
@@ -276,7 +277,7 @@ class MapPanel:
 
 
 @lru_cache(maxsize=64)
-def _mark_sprite(color: tuple, progress_step: int, done: bool, u100: int) -> Image.Image:
+def _mark_sprite(color: tuple, progress_step: int, done: bool, u100: int, count: int = 1) -> Image.Image:
     """The round marker (glow, ring, progress arc, icon). Cached: only ~40 distinct looks."""
     u = u100 / 100
     R = round(18 * u)                 # disc radius
@@ -298,6 +299,9 @@ def _mark_sprite(color: tuple, progress_step: int, done: bool, u100: int) -> Ima
         if progress_step:
             d.arc((c - ra, c - ra, c + ra, c + ra), -90, -90 + 360 * progress_step / 24, fill=color + (255,),
                   width=round(3 * u * big))
+    if count > 1:
+        d.text((c, c + big), str(count), font=font("Black", round(17 * u * big)), fill=color + (255,), anchor="mm")
+    elif not done:
         _cross(d, c - r * 0.45, c - r * 0.45, r * 0.9, color + (255,), round(3 * u * big))
     else:
         _check(d, c - r * 0.48, c - r * 0.45, r * 0.96, color + (255,), round(3.2 * u * big))
@@ -306,7 +310,7 @@ def _mark_sprite(color: tuple, progress_step: int, done: bool, u100: int) -> Ima
 
 def _draw_mark(img: Image.Image, m: MapMark, u: float):
     done = m.progress >= 1
-    sprite = _mark_sprite(tuple(m.color), min(24, round(m.progress * 24)), done, round(u * 100))
+    sprite = _mark_sprite(tuple(m.color), min(24, round(m.progress * 24)), done, round(u * 100), m.count)
     _paste(img, sprite, m.x - sprite.width // 2, m.y - sprite.height // 2)
     d = ImageDraw.Draw(img)
     f1, f2 = font("Bold", round(15 * u)), font("Medium", round(13 * u))
