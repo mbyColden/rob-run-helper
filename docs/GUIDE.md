@@ -20,7 +20,7 @@ Le menu s'ouvre avec **F1** ou en double-cliquant sur l'icône près de l'horlog
 
 Ouvre la carte (la grande carte, un district zoomé ou la carte en partie), vise une base avec la souris et appuie sur **F2** : elle est marquée avec un chrono. Le repère est rouge juste après le raid, devient orange, puis vert « raidable ? » une fois le délai passé (1 h par défaut, réglable). **F2** sur une marque la retire.
 
-Les marques restent en place quand tu zoomes ou déplaces la carte : le helper reconnaît la carte à son dessin, et apprend tout seul les niveaux de zoom au fur et à mesure.
+Les marques restent en place quand tu zoomes ou déplaces la carte : le helper reconnaît la carte à son dessin, et apprend tout seul les niveaux de zoom au fur et à mesure. Dans la vue avec les numéros, chaque base raidée est marquée. Quand tu dézoomes, les bases proches sont regroupées en un seul repère (« 3 bases raidées · il y a 6 min »).
 
 L'onglet **Raids** du menu (F1) liste toutes les bases : tu peux les renommer (« Hautes-Terres #23 »), ajouter une note (pseudo, défenses…), relancer le chrono si tu la raides à nouveau, ou la retirer.
 

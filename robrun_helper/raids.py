@@ -19,9 +19,12 @@ import cv2
 import numpy as np
 
 WORK_W = 1280          # screens are looked at this wide (keeps it fast at any resolution)
-MIN_INLIERS = 22       # points that must agree to say "this map is on screen"
+MIN_INLIERS = 22       # points that must agree to say "this map is on screen" (when marking)
+WEAK_INLIERS = 12      # fewer are accepted while tracking, if the pictures also line up (AGREE)
+AGREE = 0.2
 KEYFRAME_BELOW = 70    # add a keyframe when the match gets this weak (zoomed far from the pictures we have)
-MAX_KEYFRAMES = 10
+MAX_KEYFRAMES = 16
+ZOOM_STEP = 1.45     # also add one when zoomed this much in or out from the closest picture
 DELAYS_MIN = (30, 60, 120, 240)
 
 
@@ -34,6 +37,7 @@ class Raid:
     t: float             # when it was raided (epoch seconds)
     name: str = ""
     note: str = ""
+    zoom: float = 1.0    # map zoom when it was marked (view -> screen scale): far below it, only the area is shown
 
     def minutes(self, now: float | None = None) -> int:
         return max(0, int(((now or time.time()) - self.t) // 60))
@@ -45,6 +49,7 @@ class _Key:
     to_view: list         # 2x3 affine: keyframe pixels -> view pixels
     kp: object = None
     des: object = None
+    img: object = None
 
 
 @dataclass
@@ -119,6 +124,7 @@ class RaidBook:
         if g is None:
             return False
         k.kp, k.des = self._orb.detectAndCompute(g, None)
+        k.img = g
         return k.des is not None
 
     def save(self):
@@ -133,12 +139,36 @@ class RaidBook:
             tmp.replace(self.path)
 
     # -- tracking ------------------------------------------------------------
-    def _match(self, key: _Key, kp, des) -> tuple[np.ndarray | None, int]:
+    @staticmethod
+    def agreement(key_img: np.ndarray, gray: np.ndarray, M: np.ndarray) -> float:
+        """How well the key picture, moved by M, lines up with the screen (edge correlation, -1..1).
+        Catches wrong matches on repeated patterns (hexagons, labels) that the points alone can't."""
+        q = 0.25
+        h, w = gray.shape
+        small = cv2.resize(gray, (round(w * q), round(h * q)), interpolation=cv2.INTER_AREA).astype(np.float32)
+        S = np.float64([[q, 0, 0], [0, q, 0]])
+        Mq = _compose(S, _compose(np.asarray(M, np.float64), np.float64([[1 / q, 0, 0], [0, 1 / q, 0]])))
+        kq = cv2.resize(key_img, (round(key_img.shape[1] * q), round(key_img.shape[0] * q)),
+                        interpolation=cv2.INTER_AREA).astype(np.float32)
+        warped = cv2.warpAffine(kq, Mq, (small.shape[1], small.shape[0]), flags=cv2.INTER_LINEAR, borderValue=-1)
+        mask = cv2.warpAffine(np.ones_like(kq), Mq, (small.shape[1], small.shape[0]), borderValue=0) > 0.5
+        if mask.mean() < 0.1:
+            return 0.0
+
+        def edges(a):
+            a = cv2.GaussianBlur(a, (0, 0), 1.0)
+            return np.hypot(cv2.Sobel(a, cv2.CV_32F, 1, 0), cv2.Sobel(a, cv2.CV_32F, 0, 1))
+        a, b = edges(small)[mask], edges(warped)[mask]
+        a, b = a - a.mean(), b - b.mean()
+        den = float(np.sqrt((a * a).sum() * (b * b).sum()))
+        return float((a * b).sum() / den) if den else 0.0
+
+    def _match(self, key: _Key, kp, des, min_inliers: int = MIN_INLIERS) -> tuple[np.ndarray | None, int]:
         if des is None or key.des is None or len(des) < 8:
             return None, 0
         pairs = self._bf.knnMatch(key.des, des, k=2)
-        good = [p[0] for p in pairs if len(p) == 2 and p[0].distance < 0.75 * p[1].distance]
-        if len(good) < MIN_INLIERS:
+        good = [p[0] for p in pairs if len(p) == 2 and p[0].distance < 0.8 * p[1].distance]
+        if len(good) < min_inliers:
             return None, 0
         src = np.float32([key.kp[m.queryIdx].pt for m in good])
         dst = np.float32([kp[m.trainIdx].pt for m in good])
@@ -160,16 +190,23 @@ class RaidBook:
             for view in order:
                 best = None
                 for key in reversed(view.keys):  # newest keyframes first: usually the closest zoom
-                    M, n = self._match(key, kp, des)
-                    if M is not None and n >= MIN_INLIERS and (best is None or n > best[1]):
-                        best = (_compose(M, _invert(key.to_view)), n)
-                        if n >= 3 * KEYFRAME_BELOW:
-                            break
+                    M, n = self._match(key, kp, des, min_inliers=WEAK_INLIERS)
+                    if M is None or (best is not None and n <= best[1]):
+                        continue
+                    # few points are enough if the whole picture lines up; many points must line up too
+                    if self.agreement(key.img, gray, M) < AGREE:
+                        continue
+                    best = (_compose(M, _invert(key.to_view)), n, float(np.hypot(M[0, 0], M[1, 0])))
+                    if n >= 3 * KEYFRAME_BELOW:
+                        break
                 if best is None:
                     continue
-                to_screen, n = best
+                to_screen, n, zoom = best
                 self._last_view = view.id
-                if learn and n < KEYFRAME_BELOW and len(view.keys) < MAX_KEYFRAMES:
+                # keep pictures of the map at the zoom levels you use, so that the next step of
+                # zoom (or the switch to the numbered district view) is still recognised
+                far = zoom > ZOOM_STEP or zoom < 1 / ZOOM_STEP
+                if learn and (n < KEYFRAME_BELOW or far) and len(view.keys) < MAX_KEYFRAMES:
                     self._add_key(view, gray, _invert(to_screen), kp, des)
                 return view.id, to_screen, n
             return None
@@ -178,6 +215,7 @@ class RaidBook:
         file = f"{view.id}-{len(view.keys)}-{uuid.uuid4().hex[:6]}.png"
         cv2.imwrite(str(self.folder / file), gray)
         key = _Key(file, np.asarray(to_view, np.float64).tolist())
+        key.img = gray
         if kp is None:
             kp, des = self._orb.detectAndCompute(gray, None)
         key.kp, key.des = kp, des
@@ -203,14 +241,16 @@ class RaidBook:
                             return "removed", r
                 view = self.views[vid]
                 vx, vy = _invert(to_screen) @ (x, y, 1)
+                zoom = float(np.hypot(to_screen[0, 0], to_screen[1, 0]))
             else:
                 view = View(uuid.uuid4().hex[:8])
                 self.views[view.id] = view
                 self._add_key(view, gray, np.float64([[1, 0, 0], [0, 1, 0]]))
                 self._last_view = view.id
                 vx, vy = x, y
+                zoom = 1.0
             view.count += 1
-            r = Raid(uuid.uuid4().hex[:8], view.id, float(vx), float(vy), time.time(), f"Base {view.count}")
+            r = Raid(uuid.uuid4().hex[:8], view.id, float(vx), float(vy), time.time(), f"Base {view.count}", zoom=zoom)
             self.raids.append(r)
             self.save()
             return "added", r
@@ -252,6 +292,28 @@ class RaidBook:
 
 
 # -- presentation helpers (shared by the overlay and the settings tab) ----------------
+def map_scale(m: np.ndarray) -> float:
+    return float(np.hypot(m[0, 0], m[1, 0]))
+
+
+FAR = 0.5  # shown as an area once the map is zoomed out below half the zoom the base was marked at
+
+
+def group_far(points: list[tuple[float, float, "Raid"]], radius: float) -> list[list[tuple[float, float, "Raid"]]]:
+    """Groups marks that sit close together on screen (one badge per area when zoomed out)."""
+    groups: list[list] = []
+    for p in sorted(points, key=lambda p: -p[2].t):
+        for g in groups:
+            cx = sum(q[0] for q in g) / len(g)
+            cy = sum(q[1] for q in g) / len(g)
+            if np.hypot(p[0] - cx, p[1] - cy) <= radius:
+                g.append(p)
+                break
+        else:
+            groups.append([p])
+    return groups
+
+
 def age_color(minutes: int, delay: int) -> tuple[int, int, int]:
     """Red right after the raid, orange as time passes, green once the delay is over."""
     if minutes >= delay:

@@ -531,11 +531,13 @@ class App:
             self.overlay.call(lambda: self.settings.select(getattr(self.settings, "_page", "settings")))
 
     def _map_marks(self, view_id: str, to_screen: np.ndarray, f: float):
-        from .raids import age_color, age_text
+        from .raids import FAR, age_color, age_text, group_far, map_scale
         from .render import MapMark, MapPanel
         book = self.raids
         delay = book.delay_min
         marks, rows = [], []
+        near, far = [], []
+        zoom_now = map_scale(to_screen)
         for r in book.sorted_raids():
             m = r.minutes()
             c = age_color(m, delay)
@@ -543,7 +545,20 @@ class App:
             if r.view != view_id:
                 continue
             sx, sy = to_screen @ (r.x, r.y, 1)
-            marks.append(MapMark(round(sx / f), round(sy / f), c, min(1.0, m / delay), r.name, age_text(m, delay)))
+            (far if zoom_now < FAR * r.zoom else near).append((sx / f, sy / f, r))
+        for sx, sy, r in near:  # zoomed in (numbered view): exactly which base
+            m = r.minutes()
+            marks.append(MapMark(round(sx), round(sy), age_color(m, delay), min(1.0, m / delay), r.name,
+                                 age_text(m, delay)))
+        u = self.overlay.ui_scale
+        for g in group_far(far, radius=150 * u):  # zoomed out: only that you raided this area
+            r = g[0][2]                          # most recent raid of the area
+            m = r.minutes()
+            cx = sum(p[0] for p in g) / len(g)
+            cy = sum(p[1] for p in g) / len(g)
+            title = "Raidé ici" if len(g) == 1 else f"{len(g)} bases raidées"
+            marks.append(MapMark(round(cx), round(cy), age_color(m, delay), min(1.0, m / delay), title,
+                                 age_text(m, delay), count=len(g)))
         n = len(book.raids)
         from .raids import delay_text
         panel = MapPanel("BASES RAIDÉES", f"{n} base{'s' if n > 1 else ''} · délai {delay_text(delay)}", rows)
