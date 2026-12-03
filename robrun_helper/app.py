@@ -605,6 +605,7 @@ class App:
 
     # -- raided bases on the map --------------------------------------------------------
     MAP_FPS = 12
+    MAP_IDLE_FPS = 2  # while no marked map is on screen
 
     def cursor_pos(self) -> tuple[int, int]:
         """Mouse position relative to the monitor (screen centre where unavailable)."""
@@ -732,7 +733,10 @@ class App:
     def _map_loop(self):
         """While a map you marked on is on screen, keeps the marks on it (follows pan and zoom)."""
         from .raids import to_work
+        import cv2
         smooth = None
+        last_tiny = last_state = None
+        last_draw = 0.0
         visible_until = 0.0
         hk = self.cfg.hotkeys
         hint = f"{hk.get('raid', 'F2')}  marquer / démarquer la base sous la souris   ·   {hk.get('settings', 'F1')}  onglet Raids"
@@ -748,8 +752,16 @@ class App:
                     continue
                 full, _ = self.grab(dict(self.monitor))
                 gray, f = to_work(full)
-                found = book.locate(gray)
                 now = time.monotonic()
+                tiny = cv2.resize(gray, (320, 180), interpolation=cv2.INTER_AREA)
+                state = (book.delay_min, tuple((r.id, r.name, r.t) for r in book.raids))
+                if smooth is not None and last_tiny is not None and not self._map_force and state == last_state \
+                        and now - last_draw < 2.0 and int((cv2.absdiff(tiny, last_tiny) > 16).sum()) <= 2:
+                    visible_until = now + 0.4  # map hasn't moved: the marks are already right
+                    time.sleep(max(0.0, 1 / self.MAP_FPS - (time.monotonic() - t0)))
+                    continue
+                found = book.locate(gray)
+                last_tiny, last_state = (tiny if found else None), state  # "still" only counts from a frame where the map was seen
                 if found:
                     vid, M, _ = found
                     # steady marks: ignore sub-pixel jitter, follow real moves at once
@@ -761,13 +773,15 @@ class App:
                     self._map_force = False
                     marks, panel = self._map_marks(vid, M, f, full)
                     self.overlay.call(self.overlay.draw_map, marks, panel, hint)
+                    last_draw = now
                 elif smooth is not None and now > visible_until:
                     self.overlay.call(self.overlay.clear_map)
                     smooth = None
             except Exception:
                 log.exception("map loop error")
                 time.sleep(1)
-            time.sleep(max(0.0, 1 / self.MAP_FPS - (time.monotonic() - t0)))
+            fps = self.MAP_FPS if smooth is not None else self.MAP_IDLE_FPS  # no map: look less often
+            time.sleep(max(0.0, 1 / fps - (time.monotonic() - t0)))
 
     # -- actions -----------------------------------------------------------------------
     def toggle_auto(self):

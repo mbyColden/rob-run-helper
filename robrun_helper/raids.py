@@ -60,6 +60,7 @@ class View:
     id: str
     keys: list = field(default_factory=list)
     count: int = 0        # how many raids were ever numbered on it (for default names)
+    last_key: int = -1    # keyframe that matched last time (tried first: usually still the right zoom)
 
 
 def _feat():
@@ -243,7 +244,12 @@ class RaidBook:
             order = sorted(self.views.values(), key=lambda v: v.id != self._last_view)
             for view in order:
                 best = None
-                for key in reversed(view.keys):  # newest keyframes first: usually the closest zoom
+                idx = list(range(len(view.keys) - 1, -1, -1))  # newest keyframes first: usually the closest zoom
+                if 0 <= view.last_key < len(view.keys):
+                    idx.remove(view.last_key)
+                    idx.insert(0, view.last_key)   # but the one that matched last frame before all
+                for i in idx:
+                    key = view.keys[i]
                     M, n = self._match(key, kp, des, min_inliers=WEAK_INLIERS)
                     if M is None or (best is not None and n <= best[1]):
                         continue
@@ -251,7 +257,8 @@ class RaidBook:
                     if self.agreement(key.img, gray, M) < AGREE:
                         continue
                     best = (_compose(M, _invert(key.to_view)), n, float(np.hypot(M[0, 0], M[1, 0])))
-                    if n >= 3 * KEYFRAME_BELOW:
+                    view.last_key = i
+                    if n >= 2 * KEYFRAME_BELOW:  # solid match: no need to try the other pictures
                         break
                 if best is None:
                     continue
