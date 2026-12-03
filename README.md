@@ -112,7 +112,7 @@ Les réglages sont dans `%LOCALAPPDATA%\RobRunHelper\config.json`, créé au pre
 ## Pour les développeurs
 
 - Tests : `pip install -r requirements.txt pytest && python -m pytest`. Les tests de reconnaissance sur de vraies captures sont ignorés si `tests/fixtures/` est absent, ce qui est le cas sur GitHub.
-- Publier une version : `git tag v1.0.0 && git push origin v1.0.0`. GitHub Actions teste, compile et publie la Release.
+- Publier une version : sur GitHub, va dans *Releases*, puis *Draft a new release*, crée un tag `vX.Y.Z` et clique sur *Publish release*. GitHub Actions teste, compile et ajoute le `.exe` à la Release.
 - **Signature du code (plus tard) :** les projets open source peuvent obtenir un certificat gratuit via la [SignPath Foundation](https://signpath.org/). Une fois le projet accepté, il suffit d'ajouter l'étape `signpath/github-action-submit-signing-request` dans `release.yml`, entre « Build with Nuitka » et « Package », pour signer `RobRunHelper.exe`. SmartScreen n'affichera alors plus d'avertissement.
 
 ## Licence
