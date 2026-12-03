@@ -27,7 +27,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt nuitka==2.4.11 pytest
+        run: pip install -r requirements.txt nuitka==4.3.5 pytest
 
       - name: Run tests
         run: python -m pytest -q
