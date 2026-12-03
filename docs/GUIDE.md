@@ -61,7 +61,7 @@ En cas de souci, le journal `helper.log` est dans le même dossier.
   `gh attestation verify RobRunHelper-vX.Y.Z-windows.zip --repo <propriétaire>/rob-run-helper`.
 - **Empreinte SHA-256 :** elle est publiée avec chaque version. Sous Windows, tu peux la comparer avec `Get-FileHash RobRunHelper-*.zip`.
 - **VirusTotal :** envoie le zip sur [virustotal.com](https://www.virustotal.com), ou colle son SHA-256 dans l'onglet *Search*. Le lien du scan de chaque version peut aussi être ajouté dans ses notes de version.
-- **Compilé avec Nuitka**, en dossier et non en `.exe` qui s'auto-extrait, ce qui déclenche beaucoup moins de faux positifs antivirus.
+- **Compilé avec Nuitka**, en un seul `.exe`. Une version en dossier (le zip) est aussi publiée : les antivirus s'en méfient moins qu'un `.exe` qui se décompresse lui-même.
 
 Le `.exe` n'est pas (encore) signé numériquement. Windows SmartScreen peut donc afficher « Windows a protégé votre ordinateur » : clique sur *Informations complémentaires*, puis *Exécuter quand même*. Si tu préfères, utilise l'option « depuis le code source » ci-dessous.
 

@@ -21,8 +21,8 @@
 
 ## Installation
 
-1. Télécharge le zip depuis la page **[Releases](../../releases/latest)**.
-2. Dézippe-le et lance **`RobRunHelper.exe`**. Il n'y a rien d'autre à installer.
+1. Télécharge **`RobRunHelper-vX.Y.Z.exe`** depuis la page **[Releases](../../releases/latest)**.
+2. Lance-le. Il n'y a rien d'autre à installer. (Si ton antivirus râle, prends le zip de la même page : même programme, en dossier.)
 3. En jeu (mode **borderless**), ouvre un inventaire. Le helper se règle tout seul et affiche « Prêt ! ».
 
 C'est tout. **F1** ouvre les réglages, **F9** met en pause, **Ctrl+F12** quitte.
