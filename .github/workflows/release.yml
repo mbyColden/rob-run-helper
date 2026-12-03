@@ -33,7 +33,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt nuitka==4.3.5 pytest
+        run: pip install -r requirements-lock.txt nuitka==4.3.5 pytest
 
       - name: Run tests
         run: python -m pytest -q
@@ -68,6 +68,7 @@ jobs:
           --include-module=pystray._win32
           --include-package-data=robrun_helper
           --nofollow-import-to=pytest
+          --noinclude-dlls=opencv_videoio_ffmpeg*
           --output-dir=build
           --output-filename=RobRunHelper.exe
           --company-name="ROB RUN helper (open source)"
@@ -95,6 +96,18 @@ jobs:
           "hash=$hz" >> $env:GITHUB_OUTPUT
           "exehash=$he" >> $env:GITHUB_OUTPUT
           "mb=$([math]::Round((Get-Item $exe).Length / 1MB))" >> $env:GITHUB_OUTPUT
+
+      # antivirus check of what is published (Microsoft Defender, up-to-date signatures)
+      - name: Antivirus scan
+        shell: pwsh
+        run: |
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path $mp)) { Write-Warning "Defender not available on this runner"; exit 0 }
+          & $mp -SignatureUpdate | Out-Host
+          foreach ($f in @("${{ steps.pkg.outputs.exe }}", "build\RobRunHelper-${{ steps.ver.outputs.tag }}-windows")) {
+            & $mp -Scan -ScanType 3 -File (Resolve-Path $f) -DisableRemediation | Out-Host
+            if ($LASTEXITCODE -eq 2) { throw "Defender found a threat in $f" }
+          }
 
       # GitHub only offers attestations on public repositories (for personal accounts)
       - name: Attest build provenance

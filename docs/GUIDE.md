@@ -36,8 +36,17 @@ L'onglet **Raids** du menu (F1) liste toutes les bases : tu peux les renommer (�
 | **F8** | Scan manuel immédiat |
 | **F10** | Efface l'affichage |
 | **F7** | Recalibrer |
-| **F6** | Enregistre une capture d'écran (pratique pour me signaler un oubli ou une erreur) |
+| **F6** | Corrige l'objet sous la souris (voir plus bas) |
+| **Ctrl+F6** | Enregistre une capture d'écran (pour signaler un souci) |
 | **Ctrl+F12** | Quitter |
+
+## Corriger une erreur (F6)
+
+Souris sur l'objet, **F6**, tape son nom, Entrée. **Pas ça** retire un cadre faux. Le helper retient la correction sur ce PC et la réutilise à chaque scan. **Oublier les corrections** dans le menu efface tout.
+
+## Si le jeu change
+
+Prix mis à jour au lancement puis toutes les 6 h ; une réponse anormale de MetaForge est ignorée et les derniers prix valides restent. Prix trop vieux, icônes manquantes ou interface non reconnue : un ⚠ s'affiche dans le menu. Taille d'interface changée en jeu : réglage refait tout seul.
 
 ## Autres commandes
 
@@ -52,7 +61,7 @@ L'onglet **Raids** du menu (F1) liste toutes les bases : tu peux les renommer (�
 Tout est dans `%LOCALAPPDATA%\RobRunHelper\config.json` (bouton **Dossier** du menu). Le menu couvre l'essentiel ; ces options-là sont seulement dans le fichier :
 
 - `other_threshold` (0.85) : sensibilité pour les prix des objets hors collection, plus stricte pour éviter un mauvais prix.
-- `scan_interval` (0.4) : pause entre deux scans quand un inventaire est ouvert.
+- `scan_interval` (0.1) : pause entre deux scans quand un inventaire est ouvert.
 - `scan_area` : zone d'écran scannée, en fractions de l'écran. `region` force une zone en pixels.
 - `panel_x`, `panel_y` placent le panneau des collections. `ui_scale` règle la taille des étiquettes et du panneau.
 - `hotkeys` permet de changer les touches, par exemple `"scan": "ctrl+F8"`.

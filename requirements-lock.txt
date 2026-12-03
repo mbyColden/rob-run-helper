@@ -1,0 +1,7 @@
+# Exact versions the release is built with (checked by pip-audit in CI).
+# requirements.txt keeps the ranges for running from source.
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+mss==10.2.0
+pillow==13.0.0
+pystray==0.19.5

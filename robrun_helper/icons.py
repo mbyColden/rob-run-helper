@@ -5,11 +5,13 @@ items on screen. Nothing is redistributed with this tool.
 """
 from __future__ import annotations
 
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .data import ICON_URL, USER_AGENT, ItemInfo, app_dir
+from .data import ICON_URL, ItemInfo, app_dir, http_get, safe_icon
+
+MAX_ICON_BYTES = 2 * 1024 * 1024
+_IMAGE_MAGIC = (b"RIFF", b"\x89PNG", b"\xff\xd8\xff")  # webp, png, jpeg
 
 
 def icon_dir() -> Path:
@@ -22,10 +24,12 @@ def _fetch(icon: str, dest: Path) -> bool:
     if dest.exists() and dest.stat().st_size > 0:
         return True
     try:
-        req = urllib.request.Request(ICON_URL.format(icon=icon), headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=15) as r:
-            data = r.read()
-        dest.write_bytes(data)
+        data = http_get(ICON_URL.format(icon=icon), MAX_ICON_BYTES, "image/webp,image/*")
+        if not data.startswith(_IMAGE_MAGIC):
+            return False  # not a picture: never kept
+        tmp = dest.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(dest)
         return True
     except Exception:
         return False
@@ -34,7 +38,8 @@ def _fetch(icon: str, dest: Path) -> bool:
 def ensure_icons(items: list[ItemInfo], directory: Path | None = None, log=print) -> dict[str, Path]:
     """Return {slug: icon path} for every item whose icon is available."""
     directory = directory or icon_dir()
-    jobs = {i.slug: (i.icon, directory / f"{i.icon}.webp") for i in items if i.icon}
+    directory.mkdir(parents=True, exist_ok=True)
+    jobs = {i.slug: (i.icon, directory / f"{i.icon}.webp") for i in items if safe_icon(i.icon)}
     missing = [s for s, (_, p) in jobs.items() if not p.exists()]
     if missing:
         log(f"[icons] downloading {len(missing)} icons...")

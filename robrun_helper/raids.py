@@ -9,6 +9,7 @@ into one district is still recognised. Only screen pixels are used, never game d
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -83,6 +84,43 @@ def to_work(bgr: np.ndarray) -> tuple[np.ndarray, float]:
     return cv2.resize(g, (WORK_W, round(bgr.shape[0] * f)), interpolation=cv2.INTER_AREA), f
 
 
+_FILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.png$")
+
+
+def _safe_file(name) -> bool:
+    """Map pictures are only ever read from the raids folder itself (no paths in raids.json)."""
+    return isinstance(name, str) and bool(_FILE_RE.match(name))
+
+
+def _clamp_int(v, default: int, lo: int, hi: int) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+        return default
+    return int(min(hi, max(lo, v)))
+
+
+def _affine(m) -> list:
+    a = np.asarray(m, np.float64)
+    if a.shape != (2, 3) or not np.isfinite(a).all():
+        raise ValueError("bad transform")
+    return a.tolist()
+
+
+def _raid_from(r) -> "Raid | None":
+    """One saved mark, or None if it is damaged (the others are still loaded)."""
+    if not isinstance(r, dict):
+        return None
+    try:
+        x, y, t = float(r["x"]), float(r["y"]), float(r["t"])
+        zoom = float(r.get("zoom", 1.0))
+        if not all(np.isfinite(v) for v in (x, y, t, zoom)) or zoom <= 0:
+            return None
+        houses = [[float(h[0]), float(h[1])] for h in r.get("houses") or []][:500]
+        return Raid(str(r["id"])[:32], str(r["view"])[:32], x, y, t, str(r.get("name", ""))[:80],
+                    str(r.get("note", ""))[:500], zoom, houses)
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
 class RaidBook:
     """All marks and map pictures, saved in <app dir>/raids/."""
 
@@ -109,18 +147,31 @@ class RaidBook:
             return
         try:
             raw = json.loads(self.path.read_text("utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("not a JSON object")
         except Exception:
+            # damaged file: keep it aside so the next save can't erase the user's marks for good
+            try:
+                self.path.replace(self.path.with_name(f"raids.bad-{int(time.time())}.json"))
+            except OSError:
+                pass
             return
-        self.delay_min = int(raw.get("delay_min", 60))
-        self.show_on_map = bool(raw.get("show_on_map", True))
-        fields = set(Raid.__dataclass_fields__)
-        self.raids = [Raid(**{k: v for k, v in r.items() if k in fields}) for r in raw.get("raids", [])]
-        for v in raw.get("views", []):
-            view = View(v["id"], [_Key(k["file"], k["to_view"]) for k in v.get("keys", [])], v.get("count", 0))
-            view.keys = [k for k in view.keys if self._load_key(k)]
+        self.delay_min = _clamp_int(raw.get("delay_min"), 60, 5, 7 * 24 * 60)
+        self.show_on_map = raw.get("show_on_map", True) is not False
+        for v in raw.get("views", []) if isinstance(raw.get("views"), list) else []:
+            try:
+                keys = [_Key(k["file"], _affine(k["to_view"])) for k in v.get("keys", [])
+                        if isinstance(k, dict) and _safe_file(k.get("file"))]
+                view = View(str(v["id"]), keys, _clamp_int(v.get("count"), 0, 0, 10**6))
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            view.keys = [k for k in view.keys if self._load_key(k)][:MAX_KEYFRAMES]
             if view.keys:
                 self.views[view.id] = view
-        self.raids = [r for r in self.raids if r.view in self.views]
+        for r in raw.get("raids", []) if isinstance(raw.get("raids"), list) else []:
+            raid = _raid_from(r)
+            if raid is not None and raid.view in self.views:
+                self.raids.append(raid)
 
     def _load_key(self, k: _Key) -> bool:
         g = cv2.imread(str(self.folder / k.file), cv2.IMREAD_GRAYSCALE)

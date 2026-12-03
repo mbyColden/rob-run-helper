@@ -20,9 +20,44 @@ from .render import KEY as KEY_RGB, Box, SetRow, SetView, k, tier_key, tier_rgb
 log = logging.getLogger("robrun")
 from .stacks import estimate_cell_px, read_count
 
+# allowed range of numeric settings: a hand-edited or damaged config can't break the helper
+LIMITS = {"threshold": (0.5, 0.99), "other_threshold": (0.5, 0.99), "color_threshold": (0.2, 0.95),
+          "scan_interval": (0.02, 5.0), "monitor": (1, 16), "min_price_to_show": (0, 10**9),
+          "scale": (0.05, 5.0), "cell_px": (10.0, 600.0), "ui_scale": (0.4, 4.0),
+          "panel_x": (-10000, 10000), "panel_y": (-10000, 10000)}
+
+
+def _coerce(name: str, default, value):
+    """value if it has the right shape for this setting, else raises ValueError."""
+    if value is None and name in ("region", "scale", "cell_px", "calib_size", "ui_scale"):
+        return None
+    ref = default
+    if ref is None:  # optional numbers / lists
+        ref = [] if name in ("region", "calib_size") else 1.0
+    if isinstance(ref, bool):
+        if not isinstance(value, bool):
+            raise ValueError(name)
+        return value
+    if isinstance(ref, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+            raise ValueError(name)
+        lo, hi = LIMITS.get(name, (-1e9, 1e9))
+        value = min(hi, max(lo, value))
+        return int(value) if isinstance(ref, int) else float(value)
+    if isinstance(ref, list):
+        if not isinstance(value, list) or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                  for v in value):
+            raise ValueError(name)
+        n = {"region": 4, "calib_size": 2, "scan_area": 4, "inventory_anchor": 4}.get(name)
+        if n and len(value) != n:
+            raise ValueError(name)
+        return list(value)
+    return value
+
+
 @dataclass
 class Config:
-    version: int = 3
+    version: int = 4
     monitor: int = 1                 # 1 = primary monitor (mss numbering)
     region: list[int] | None = None  # [x, y, w, h] in pixels; overrides scan_area
     scan_area: list[float] = field(default_factory=lambda: [0.22, 0.08, 0.78, 0.80])  # fraction of screen
@@ -45,8 +80,8 @@ class Config:
     panel_x: int = 24                # where the collections panel goes (pixels)
     panel_y: int = 330
     hotkeys: dict = field(default_factory=lambda: {
-        "scan": "F8", "auto": "F9", "clear": "F10", "calibrate": "F7", "debug": "F6", "quit": "ctrl+F12",
-        "settings": "F1", "raid": "F2"})
+        "scan": "F8", "auto": "F9", "clear": "F10", "calibrate": "F7", "debug": "ctrl+F6", "quit": "ctrl+F12",
+        "settings": "F1", "raid": "F2", "teach": "F6"})
 
     @classmethod
     def path(cls) -> Path:
@@ -58,29 +93,64 @@ class Config:
         if p.exists():
             try:
                 raw = json.loads(p.read_text("utf-8"))
-                if raw.get("version", 1) < 3:
-                    raw.pop("scan_interval", None)  # looks are much cheaper since v3: use the new default
-                if raw.get("version", 1) < 2:  # v1 config: take the new defaults for changed options
-                    for k in ("show_all_prices", "min_price_to_show", "auto_interval", "hotkeys"):
-                        raw.pop(k, None)
-                c = cls()
-                for k, v in raw.items():
-                    if k == "hotkeys" and isinstance(v, dict):
-                        c.hotkeys.update(v)  # keep defaults for keys added in newer versions
-                    elif k == "tiers" and isinstance(v, dict):
-                        c.tiers.update(v)
-                    elif hasattr(c, k):
-                        setattr(c, k, v)
-                c.version = cls.version
-                return c
+                if not isinstance(raw, dict):
+                    raise ValueError("not a JSON object")
             except Exception as e:
-                log.warning("could not read %s: %s; using defaults", p, e)
+                # unreadable: keep a copy for the user instead of silently overwriting it
+                log.warning("could not read %s: %s; using defaults (copy kept as config.bad.json)", p, e)
+                try:
+                    p.replace(p.with_name("config.bad.json"))
+                except OSError:
+                    pass
+            else:
+                return cls.from_dict(raw)
         c = cls()
         c.save()
         return c
 
+    @classmethod
+    def from_dict(cls, raw: dict) -> "Config":
+        """Settings from a saved config: unknown keys are ignored, bad values fall back to defaults."""
+        from .hotkeys import parse
+        raw = dict(raw)
+        version = raw.get("version", 1) if isinstance(raw.get("version"), int) else 1
+        if version < 3:
+            raw.pop("scan_interval", None)  # looks are much cheaper since v3: use the new default
+        if version < 2:  # v1 config: take the new defaults for changed options
+            for k in ("show_all_prices", "min_price_to_show", "auto_interval", "hotkeys"):
+                raw.pop(k, None)
+        hk = raw.get("hotkeys")
+        if version < 4 and isinstance(hk, dict) and str(hk.get("debug", "")).upper() == "F6":
+            hk["debug"] = "ctrl+F6"  # F6 now corrects a detection; the screenshot moved to Ctrl+F6
+        c = cls()
+        defaults = cls()
+        for key, v in raw.items():
+            if key == "version" or not hasattr(c, key):
+                continue
+            try:
+                if key == "hotkeys":
+                    for name, combo in (v.items() if isinstance(v, dict) else ()):
+                        try:
+                            if name in c.hotkeys and isinstance(combo, str):
+                                parse(combo)  # raises on a key name that doesn't exist
+                                c.hotkeys[name] = combo
+                        except ValueError:
+                            log.warning("config: ignoring bad hotkey %s: %r", name, combo)
+                elif key == "tiers":
+                    if isinstance(v, dict):
+                        c.tiers.update({t: bool(on) for t, on in v.items() if t in c.tiers})
+                else:
+                    setattr(c, key, _coerce(key, getattr(defaults, key), v))
+            except (ValueError, KeyError, TypeError):
+                log.warning("config: ignoring bad value for %s: %r", key, v)
+        c.version = cls.version
+        return c
+
     def save(self):
-        self.path().write_text(json.dumps(asdict(self), indent=2), "utf-8")
+        p = self.path()
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(self), indent=2), "utf-8")
+        tmp.replace(p)  # never leaves a half-written config behind
 
 
 def enabled_set(item: ItemInfo, tiers: dict | None = None):
@@ -118,6 +188,7 @@ def key_note(text: str) -> str:
 def panel_for(dets: list[Detection], data: GameData, limit: int = 6, tiers: dict | None = None) -> list[SetView]:
     """Collection sets touched by what's on screen, most complete first (only the tiers switched on)."""
     counts: dict[str, int] = {}
+    dets = [d for d in dets if d.slug in data.items]
     for d in dets:
         counts[d.slug] = counts.get(d.slug, 0) + max(1, d.count)
     touched = {}
@@ -141,8 +212,8 @@ def attach_counts(dets: list[Detection], img: np.ndarray, offset: tuple[int, int
     if not cell_px:
         return
     for d in dets:
-        it = data.items[d.slug]
-        if (it.stack or 0) <= 1:
+        it = data.items.get(d.slug)
+        if it is None or (it.stack or 0) <= 1:
             continue
         w, h = it.cells
         cx = d.x - offset[0] + d.w / 2
@@ -155,7 +226,9 @@ def boxes_for(dets: list[Detection], data: GameData, cfg: Config) -> list[Box]:
     """Collection items and keys get a highlighted frame; everything else just a small price tag."""
     out = []
     for d in dets:
-        it = data.items[d.slug]
+        it = data.items.get(d.slug)
+        if it is None:
+            continue
         # draw on the item's whole cell area when the cell size is known, else around the icon
         if cfg.cell_px:
             w, h = it.cells
@@ -243,6 +316,13 @@ class App:
         self.changes = ChangeTracker()
         from .raids import RaidBook
         self.raids = RaidBook(app_dir() / "raids")
+        from .learn import Corrections
+        self.learned = Corrections(app_dir() / "learned")
+        self.scanner.set_learned(self.learned.templates(set(data.items)))
+        self.scanner.veto = self.learned.is_rejected  # "pas ça" corrections (F6)
+        self._grid_off = 0       # full scans in a row where the grid no longer has the learned size
+        self._started = time.monotonic()
+        self._setup_hint_shown = False
         self._inv_open = False
         self._snaps: dict[str, tuple[float, float, float]] = {}  # raid id -> offset to its house icon
         self._map_force = False
@@ -260,8 +340,15 @@ class App:
     def ready(self) -> bool:
         return bool(self.scanner.scale and self.cfg.cell_px)
 
+    def warnings(self) -> list[str]:
+        """Things the user should know about (old prices, missing icons...)."""
+        return list(self.data.warnings)
+
     def state_text(self) -> str:
         W, H = self.monitor["width"], self.monitor["height"]
+        warn = self.warnings()
+        if warn:
+            return "⚠ " + " · ".join(warn)
         if not self.ready:
             return f"Configuration automatique : ouvre un inventaire en jeu · {W}×{H}"
         if not self.auto:
@@ -358,6 +445,7 @@ class App:
 
     def _full_scan(self, img, off) -> list[Detection]:
         self._last_full = time.monotonic()
+        self._check_grid(img)
         prices = set(self.scanner.strict) - self.scanner.skip
         if not prices:
             return self._detect(img, off)
@@ -399,6 +487,21 @@ class App:
         self._last_dets = []
         self.changes.reset()
         self.overlay.call(self.overlay.clear)
+
+    def _check_grid(self, img):
+        """The in-game interface size can change (game update, UI scale option): when the grid
+        no longer has the learned cell size twice in a row, everything is set up again."""
+        cell = self._grid_cell(img)
+        if cell and self.cfg.cell_px and abs(cell - self.cfg.cell_px) > 0.05 * self.cfg.cell_px:
+            self._grid_off += 1
+        else:
+            self._grid_off = 0
+        if self._grid_off >= 2:
+            self._grid_off = 0
+            log.info("grid is now %.1f px (was %.1f): setting up again", cell, self.cfg.cell_px)
+            full, img2 = self._grab_full()
+            if self.auto_setup(full, img2, quiet=True):
+                self.toast("Taille de l'interface changée : helper réajusté automatiquement.", "#4ade80", 4000)
 
     # -- setup -------------------------------------------------------------------------
     def auto_setup(self, full=None, img=None, quiet=False) -> bool:
@@ -468,6 +571,11 @@ class App:
                         last_check = now
                         with self.busy:
                             self.auto_setup()
+                    if not self.ready and not self._setup_hint_shown and now - self._started > 600:
+                        self._setup_hint_shown = True  # 10 min without finding an inventory grid
+                        self.toast(f"Inventaire toujours pas reconnu. Ouvre-le puis {self.cfg.hotkeys['calibrate']}. "
+                                   "Si le jeu a changé d'interface, une capture (Ctrl+F6) aide à corriger.",
+                                   "#ffb02e", 9000)
                     time.sleep(0.2)
                     continue
                 is_open = self._inventory_open()
@@ -678,6 +786,95 @@ class App:
         self._last_full = 0.0  # next look scans everything with the new settings
         self.redraw()
 
+    # -- corrections (F6) ------------------------------------------------------------
+    def correct(self):
+        """F6 over an item: tell the helper what it really is (or that a box is wrong)."""
+        if not self.ready:
+            self.toast("Ouvre d'abord un inventaire (configuration automatique).", "#ffb02e", 3000)
+            return
+        try:
+            img, off = self.grab()
+            cx, cy = self.cursor_pos()
+            mx, my = cx + self.monitor["left"], cy + self.monitor["top"]
+            hit = None
+            for d in self._last_dets:
+                it = self.data.items.get(d.slug)
+                w, h = it.cells if it else (1, 1)
+                bw, bh = max(d.w, w * self.cfg.cell_px), max(d.h, h * self.cfg.cell_px)
+                if abs(mx - (d.x + d.w / 2)) <= bw / 2 and abs(my - (d.y + d.h / 2)) <= bh / 2:
+                    hit = d
+                    break
+            if not (0 <= mx - off[0] < img.shape[1] and 0 <= my - off[1] < img.shape[0]):
+                self.toast("Place la souris sur un objet de l'inventaire, puis F6.", "#ffb02e", 3000)
+                return
+        except Exception:
+            log.exception("correction failed")
+            return
+        ctx = {"img": img, "off": off, "hit": hit, "x": mx - off[0], "y": my - off[1]}
+        from .learn_ui import ask_item, label
+        it = self.data.items.get(hit.slug) if hit else None
+        current = label(it, it.is_key) if it else None
+        self.overlay.call(lambda: ask_item(self.overlay.root, self, current, lambda slug, no: self.apply_correction(ctx, slug, no)))
+
+    def apply_correction(self, ctx, slug: str | None, reject: bool):
+        """slug: what the item really is (None = nothing to add). reject: the box shown was wrong."""
+        from .learn import item_crop, snap_to_grid
+        img, hit = ctx["img"], ctx["hit"]
+        try:
+            if hit is not None and (reject or (slug and slug != hit.slug)):
+                x, y = hit.x - ctx["off"][0], hit.y - ctx["off"][1]
+                patch = img[max(0, y):y + hit.h, max(0, x):x + hit.w]
+                if patch.size:
+                    self.learned.reject(hit.slug, patch)
+            if slug and slug in self.data.items:
+                cells = self.data.items[slug].cells
+                if hit is not None and self.data.items.get(hit.slug) and self.data.items[hit.slug].cells == cells:
+                    cx, cy = hit.x - ctx["off"][0] + hit.w / 2, hit.y - ctx["off"][1] + hit.h / 2
+                else:
+                    cx, cy = snap_to_grid(img, ctx["x"], ctx["y"], self.cfg.cell_px, cells)
+                got = item_crop(img, cx, cy, cells, self.cfg.cell_px)
+                if got is None:
+                    self.toast("Objet trop près du bord : rapproche-le du centre et réessaie.", "#ffb02e", 3000)
+                    return
+                self.learned.teach(slug, got[0], got[1], cells, self.scanner.scale)
+                self.scanner.set_learned(self.learned.templates(set(self.data.items)))
+                self.toast(f"Retenu : {self.data.items[slug].name}", "#4ade80", 2500)
+            elif hit is not None:
+                self.toast(f"Retenu : ce n'est pas {self.data.items[hit.slug].name}", "#4ade80", 2500)
+        except Exception:
+            log.exception("saving a correction failed")
+            self.toast("Correction non enregistrée. Détails dans helper.log.", "#f87171", 4000)
+            return
+        self._last_full = 0.0
+        self.changes.reset()
+        self.refresh_settings()
+
+    def forget_corrections(self):
+        self.learned.clear()
+        self.scanner.set_learned([])
+        self._last_full = 0.0
+        self.toast("Corrections oubliées", "#e8e6e3", 2000)
+        self.refresh_settings()
+
+    # -- prices kept up to date -------------------------------------------------------
+    def _refresh_loop(self):
+        """Prices change with game updates: fetched again every few hours while running."""
+        from .data import CACHE_MAX_AGE, load_data
+        while True:
+            time.sleep(CACHE_MAX_AGE)
+            try:
+                items, cols, src, warnings = load_data(log=log.info, force=True)
+                data = GameData(items, cols, src, warnings)
+                if src.startswith("MetaForge"):
+                    self.data = data  # one assignment: scans in progress keep the old data
+                    log.info("data refreshed: %d items", len(data.items))
+                    self.redraw()
+                else:
+                    self.data.warnings = warnings
+                self.refresh_settings()
+            except Exception:
+                log.exception("data refresh failed")
+
     def debug_shot(self):
         import cv2
         img, _ = self.grab(dict(self.monitor))
@@ -751,17 +948,22 @@ class App:
             hk["debug"]: lambda: threading.Thread(target=self.debug_shot, daemon=True).start(),
             hk["settings"]: self.open_settings,
             hk.get("raid", "F2"): lambda: threading.Thread(target=self.mark_raid, daemon=True).start(),
+            hk.get("teach", "F6"): lambda: threading.Thread(target=self.correct, daemon=True).start(),
             hk["quit"]: self.quit,
         }
         HotkeyThread(actions).start()
         threading.Thread(target=self._loop, daemon=True).start()
         threading.Thread(target=self._map_loop, daemon=True).start()
+        threading.Thread(target=self._refresh_loop, daemon=True).start()
         self.start_tray()
         if self.ready:
             msg = (f"ROB RUN helper actif · {hk['settings']} réglages · {hk['auto']} pause · {hk['quit']} quitter")
         else:
             msg = f"ROB RUN helper lancé · ouvre un inventaire en jeu, la configuration est automatique · {hk['settings']} réglages"
-        self.toast(msg, "#4ade80", 8000)
+        warn = self.warnings()
+        if warn:
+            msg += "   ·   ⚠ " + " · ".join(warn)
+        self.toast(msg, "#ffb02e" if warn else "#4ade80", 8000)
 
         def on_root(root):
             from .settings import SettingsWindow
@@ -796,6 +998,9 @@ def build_scanners(data: GameData, cfg: Config, log=log.info) -> tuple[Scanner, 
     important = {i.slug for i in data.watched_items()}
     strict = {t.slug for t in templates if t.slug not in important}
     log(f"[scan] watching {len(templates)} items")
+    missing = [i for i in data.watched_items() if i.slug not in paths]
+    if missing:  # MetaForge down on first launch, or icons renamed: those items can't be recognised
+        data.warnings.append(f"{len(missing)} icônes de collection/clé indisponibles")
     main = Scanner(templates, scale=cfg.scale, threshold=cfg.threshold, color_threshold=cfg.color_threshold,
                    strict=strict, strict_threshold=cfg.other_threshold)
     calib = Scanner([t for t in templates if t.slug in important], threshold=cfg.threshold,

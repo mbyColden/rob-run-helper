@@ -18,6 +18,7 @@ Télécharge **`RobRunHelper-vX.Y.Z.exe`** dans **[Releases](../../releases/late
 |---|---|
 | F1 | Réglages |
 | F2 | Marquer une base (carte) |
+| F6 | Corriger un objet mal reconnu |
 | F9 | Pause |
 | Ctrl+F12 | Quitter |
 

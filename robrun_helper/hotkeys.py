@@ -14,18 +14,22 @@ WM_HOTKEY = 0x0312
 
 def parse(combo: str) -> tuple[int, int]:
     """'ctrl+F12' -> (modifiers, virtual key code)."""
-    parts = [p.strip().lower() for p in combo.split("+")]
+    parts = [p.strip().lower() for p in str(combo).split("+")]
     mods = 0
     for p in parts[:-1]:
+        if p not in MODS:
+            raise ValueError(f"unknown modifier in {combo!r}")
         mods |= MODS[p]
     key = parts[-1]
-    if key.startswith("f") and key[1:].isdigit():
+    if key.startswith("f") and key[1:].isdigit() and 1 <= int(key[1:]) <= 24:
         vk = 0x70 + int(key[1:]) - 1
-    elif len(key) == 1:
+    elif len(key) == 1 and key.isascii() and key.isalnum():
         vk = ord(key.upper())
     else:
         named = {"insert": 0x2D, "delete": 0x2E, "home": 0x24, "end": 0x23, "pageup": 0x21,
                  "pagedown": 0x22, "pause": 0x13, "scrolllock": 0x91}
+        if key not in named:
+            raise ValueError(f"unknown key in {combo!r}")
         vk = named[key]
     return mods | MOD_NOREPEAT, vk
 
@@ -44,7 +48,11 @@ class HotkeyThread(threading.Thread):
         user32 = ctypes.windll.user32
         ids = {}
         for i, (combo, fn) in enumerate(self.actions.items(), start=1):
-            mods, vk = parse(combo)
+            try:
+                mods, vk = parse(combo)
+            except ValueError as e:
+                log.warning("hotkey skipped: %s", e)
+                continue
             if user32.RegisterHotKey(None, i, mods, vk):
                 ids[i] = fn
             else:

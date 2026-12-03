@@ -143,6 +143,7 @@ class Overlay:
         self._status_until = 0.0
         self._dirty = True
         self._running = True
+        self.root = None
 
     # ---- API used by the app (call from any thread through call()) ------------
     def call(self, fn, *args):
@@ -200,6 +201,7 @@ class Overlay:
         other windows (the settings) can live on the same thread; on_root(root) builds them."""
         import tkinter as tk
         root = tk.Tk()
+        self.root = root
         root.withdraw()
         root.title("ROB RUN helper")
         if on_root is not None:

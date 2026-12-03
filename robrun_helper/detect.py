@@ -19,7 +19,9 @@ MAX_PER_TEMPLATE = 24  # max hits of the same item in one scan
 CELL_TO_ICON = 1.408
 # each icon is also tried slightly smaller and bigger, so a scale that's a bit off still matches
 SCALE_STEPS = (0.97, 1.0, 1.03)
-COARSE_MARGIN = 0.25  # how much lower than the threshold a half-resolution hit may score to be looked at
+COARSE_MARGIN = 0.25
+DARK_MARGIN = 0.10  # same for the dark-cell version (it scores real items higher, so it can be stricter)
+DARK_CELL = 40  # grey level of an empty inventory cell, roughly (the game's cells are dark)  # how much lower than the threshold a half-resolution hit may score to be looked at
 
 
 @dataclass
@@ -32,6 +34,7 @@ class Detection:
     score: float
     count: int = 1   # stack size, filled in by the stack reader
     scale: float = 0.0  # icon scale it was found at (internal)
+    learned: bool = False  # found with a picture learned with F6
 
 
 @dataclass
@@ -40,6 +43,7 @@ class Template:
     bgr: np.ndarray      # original resolution, BGR
     alpha: np.ndarray    # 0..255
     cells: tuple[int, int]
+    learned: bool = False  # picture taken from your own screen with F6 (learn.py)
 
     @property
     def px_per_cell(self) -> float:
@@ -93,6 +97,7 @@ class Scanner:
         self.strict = strict or set()
         self.strict_threshold = strict_threshold
         self.skip: set[str] = set()  # items not looked for right now (settings)
+        self.veto = None  # optional fn(detection, image) -> True to drop it (learn.Corrections)
         self.templates_slugs = [t.slug for t in self.templates]
         self._family: dict[str, list[str]] | None = None
         self.scale = scale
@@ -102,6 +107,15 @@ class Scanner:
         self._cache: dict[tuple[float, float], list] = {}
         cpp = [t.px_per_cell for t in self.templates]
         self.icon_cell_px = float(np.median(cpp)) if cpp else 64.0
+
+    def set_learned(self, templates: list[Template]):
+        """Replaces the pictures learned with F6 (kept next to the MetaForge icons)."""
+        for t in templates:
+            t.learned = True
+        self.templates = [t for t in self.templates if not t.learned] + list(templates)
+        self.templates_slugs = [t.slug for t in self.templates]
+        self._cache = {}
+        self._family = None
 
     # -- internals -----------------------------------------------------
     def _work_factor(self, scale: float) -> float:
@@ -126,9 +140,13 @@ class Scanner:
                 if min(cg.shape) >= 8 and cm.sum() >= 12:
                     # unmasked matching is several times faster; transparent pixels get the icon's
                     # average grey so they don't pull the score either way
-                    cg = cg.copy()
-                    cg[cm == 0] = int(cg[cm > 0].mean())
-                    coarse = (cg, cm)
+                    fill = cg.copy()
+                    fill[cm == 0] = int(cg[cm > 0].mean())
+                    # second version over a dark cell: light items stand out from the dark
+                    # inventory, which the grey fill above hides (they were missed)
+                    dark = cg.copy()
+                    dark[cm == 0] = DARK_CELL
+                    coarse = (fill, cm, dark if abs(int(cg[cm > 0].mean()) - DARK_CELL) > 40 else None)
                 else:
                     coarse = None
                 prepared.append((t, variants, coarse))
@@ -158,10 +176,15 @@ class Scanner:
             return []
         if coarse is not None:
             # fast pass at half resolution...
-            cg, cm = coarse
-            res = cv2.matchTemplate(coarse_gray, cg, cv2.TM_CCOEFF_NORMED)
-            seeds = [(cx * 2, cy * 2) for cx, cy, _ in
-                     self._peaks(res, cg.shape[0], cg.shape[1], threshold - COARSE_MARGIN, MAX_PER_TEMPLATE * 2)]
+            cg, cm, dark = coarse
+            seeds = []
+            for c, margin in ((cg, COARSE_MARGIN), (dark, DARK_MARGIN)):
+                if c is None:
+                    continue
+                res = cv2.matchTemplate(coarse_gray, c, cv2.TM_CCOEFF_NORMED)
+                for cx, cy, _ in self._peaks(res, c.shape[0], c.shape[1], threshold - margin, MAX_PER_TEMPLATE * 2):
+                    if all(abs(cx * 2 - x) > 4 or abs(cy * 2 - y) > 4 for x, y in seeds):
+                        seeds.append((cx * 2, cy * 2))
         else:
             res = cv2.matchTemplate(small_gray, tg, cv2.TM_CCOEFF_NORMED, mask=variants[len(variants) // 2][1])
             seeds = [(x, y) for x, y, _ in self._peaks(res, th, tw, threshold - 0.1, MAX_PER_TEMPLATE * 2)]
@@ -198,7 +221,7 @@ class Scanner:
                         continue
                     score = (score + c) / 2
                 if best is None or score > best.score:
-                    best = Detection(t.slug, X, Y, W, H, score, scale=self.scale_of(f, i))
+                    best = Detection(t.slug, X, Y, W, H, score, scale=self.scale_of(f, i), learned=t.learned)
             if best is not None and best.score >= threshold:
                 out.append(best)
         return nms(out)[:MAX_PER_TEMPLATE]
@@ -218,13 +241,16 @@ class Scanner:
         dets = [d for r in results for d in r]
         if verify:
             self._settle_conflicts(dets, bgr)
+        if self.veto is not None:  # corrections: "this look is not that item" (before overlaps are settled)
+            dets = [d for d in dets if not self.veto(d, bgr)]
         return nms(dets)
 
     def _families(self) -> dict[str, list[str]]:
         """Items that look alike in grey (same drawing, other colour), computed once."""
         if self._family is None:
             vecs, slugs = [], []
-            for t in self.templates:
+            base = [t for t in self.templates if not t.learned]
+            for t in base:
                 g = cv2.cvtColor(cv2.resize(t.bgr, (16, 16), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
                 a = cv2.resize(t.alpha, (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
                 v = np.concatenate([(g * a).ravel(), a.ravel() * 128])
@@ -232,7 +258,7 @@ class Scanner:
                 vecs.append(v / (np.linalg.norm(v) + 1e-6))
                 slugs.append(t.slug)
             sim = np.array(vecs) @ np.array(vecs).T if vecs else np.zeros((0, 0))
-            cells = [t.cells for t in self.templates]
+            cells = [t.cells for t in base]
             self._family = {s: [slugs[j] for j in np.nonzero(sim[i] > 0.9)[0] if j != i and cells[j] == cells[i]]
                             for i, s in enumerate(slugs)}
         return self._family
@@ -241,11 +267,13 @@ class Scanner:
         """Look-alike items (the 14 safe keys...) are told apart again at full resolution,
         where small differences show. Only done on those few spots, so it stays fast."""
         fam = self._families()
-        by_slug = {t.slug: t for t in self.templates}
+        by_slug = {t.slug: t for t in self.templates if not t.learned}
         gray = None
         for i, d in enumerate(dets):
+            if d.learned:
+                continue  # taught on this very screen: trusted as is
             rivals = {e.slug for e in dets if e is not d and iou(d, e) > 0.3}
-            cands = ({d.slug} | rivals | set(fam.get(d.slug, ()))) - self.skip
+            cands = (({d.slug} | rivals | set(fam.get(d.slug, ()))) - self.skip) & by_slug.keys()
             if len(cands) < 2:
                 continue
             if gray is None:

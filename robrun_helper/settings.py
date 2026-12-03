@@ -127,6 +127,8 @@ class SettingsWindow:
         self.widgets["threshold"].set(cfg.threshold)
         self.widgets["min_price"].set(cfg.min_price_to_show)
         self.status_var.set(self.app.state_text())
+        if getattr(self, "forget_btn", None) is not None:
+            self.forget_btn.configure(text=self._forget_text())
         self.select(getattr(self, "_page", "settings"))
 
     # -- building -------------------------------------------------------------
@@ -205,7 +207,8 @@ class SettingsWindow:
         grid = tk.Frame(card, bg=CARD)
         grid.pack(fill="x", padx=(36, 14), pady=(8, 8))
         rows = [(hk.get("settings", "F1"), "Réglages"), (hk["auto"], "Pause / reprise"), (hk["scan"], "Scan immédiat"),
-                (hk.get("raid", "F2"), "Marquer une base (carte)"), (hk["clear"], "Effacer"),
+                (hk.get("raid", "F2"), "Marquer une base (carte)"), (hk.get("teach", "F6"), "Corriger l'objet sous la souris"),
+                (hk["clear"], "Effacer"),
                 (hk["calibrate"], "Recalibrer"), (hk["quit"], "Quitter")]
         for i, (key, label) in enumerate(rows):
             cell = tk.Frame(grid, bg=CARD)
@@ -223,6 +226,8 @@ class SettingsWindow:
         bar.pack(fill="x", pady=(14, 0))
         self._button(bar, "Recalibrer", self.app.request_calibrate).pack(side="left")
         self._button(bar, "Dossier", self._open_folder).pack(side="left", padx=8)
+        self.forget_btn = self._button(bar, self._forget_text(), self.app.forget_corrections)
+        self.forget_btn.pack(side="left")
         self._button(bar, "Quitter", self.app.quit, danger=True).pack(side="right")
         tk.Label(outer, text="Lit uniquement l'écran. Ne touche jamais au jeu.", font=f["small"], fg=MUTED,
                  bg=BG).pack(anchor="w", pady=(12, 0))
@@ -322,6 +327,10 @@ class SettingsWindow:
     def _set_auto(self, value):
         if bool(value) != self.app.auto:
             self.app.toggle_auto()
+
+    def _forget_text(self) -> str:
+        n = len(self.app.learned)
+        return f"Oublier les corrections ({n})" if n else "Aucune correction"
 
     def _open_folder(self):
         from .data import app_dir
