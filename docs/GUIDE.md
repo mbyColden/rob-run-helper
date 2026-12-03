@@ -22,7 +22,7 @@ Ouvre la carte (la grande carte, un district zoomé ou la carte en partie), vise
 
 Les marques restent en place quand tu zoomes ou déplaces la carte : le helper reconnaît la carte à son dessin, et apprend tout seul les niveaux de zoom au fur et à mesure. Dans la vue avec les numéros, chaque base raidée est marquée. Quand tu dézoomes, les bases proches sont regroupées en un seul repère (« 3 bases raidées · il y a 6 min »).
 
-Sur la carte en partie, rien n'est figé : les maisons peuvent bouger un peu selon le zoom ou la partie, alors chaque marque cherche sa maison à l'écran à chaque image et se pose dessus. Ta propre base (la maison verte) ne peut pas être marquée.
+Sur la carte en partie, rien n'est figé : chaque partie place ses maisons ailleurs, et elles peuvent bouger un peu avec le zoom. Le helper se repère sur le décor (routes, zones), qui lui ne change pas, puis chaque marque cherche sa maison à l'écran à chaque image et se pose dessus. Une marque retient la disposition des maisons de sa partie : elle ne s'affiche que dans cette partie-là, et le panneau « Cette partie » ne liste que ses bases. Ta propre base (la maison verte) ne peut pas être marquée.
 
 L'onglet **Raids** du menu (F1) liste toutes les bases : tu peux les renommer (« Hautes-Terres #23 »), ajouter une note (pseudo, défenses…), relancer le chrono si tu la raides à nouveau, ou la retirer.
 

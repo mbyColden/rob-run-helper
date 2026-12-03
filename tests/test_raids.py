@@ -88,3 +88,17 @@ def test_find_houses_snaps_to_white_house_and_knows_own_base():
     hs = find_houses(img, 876, 636, 46)
     assert hs[0].own
     assert find_houses(img, 1500, 1000, 46) == []
+
+
+def test_in_match_marks_only_show_in_their_own_match():
+    from robrun_helper.raids import Raid, same_match
+    ident = np.float64([[1, 0, 0], [0, 1, 0]])
+    layout = [[300, 250], [330, 290], [270, 660], [460, 880], [670, 160]]
+    r = Raid("a", "v", 300, 250, 0, houses=layout)
+    size, tol = (1280, 1000), 23
+    same = [(x + 6, y - 5) for x, y in layout]                    # same match, houses shifted a bit
+    other = [(305, 262), (675, 172), (272, 676), (780, 320), (910, 400), (145, 440), (835, 690)]
+    assert same_match(r, ident, same, tol, size)
+    assert not same_match(r, ident, other, tol, size)              # several spots reused, but not the layout
+    assert not same_match(r, ident, same[1:], tol, size)           # its own house isn't there
+    assert same_match(Raid("b", "v", 1, 1, 0), ident, other, tol, size)  # world-map marks: always

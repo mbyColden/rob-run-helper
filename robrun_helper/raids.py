@@ -38,6 +38,8 @@ class Raid:
     name: str = ""
     note: str = ""
     zoom: float = 1.0    # map zoom when it was marked (view -> screen scale): far below it, only the area is shown
+    houses: list = field(default_factory=list)  # in-match map: every house on screen when marked (view px).
+    # Each match places its houses differently, so this layout tells which match the mark belongs to.
 
     def minutes(self, now: float | None = None) -> int:
         return max(0, int(((now or time.time()) - self.t) // 60))
@@ -111,7 +113,8 @@ class RaidBook:
             return
         self.delay_min = int(raw.get("delay_min", 60))
         self.show_on_map = bool(raw.get("show_on_map", True))
-        self.raids = [Raid(**r) for r in raw.get("raids", [])]
+        fields = set(Raid.__dataclass_fields__)
+        self.raids = [Raid(**{k: v for k, v in r.items() if k in fields}) for r in raw.get("raids", [])]
         for v in raw.get("views", []):
             view = View(v["id"], [_Key(k["file"], k["to_view"]) for k in v.get("keys", [])], v.get("count", 0))
             view.keys = [k for k in view.keys if self._load_key(k)]
@@ -224,16 +227,19 @@ class RaidBook:
         return key
 
     # -- marking ---------------------------------------------------------------
-    def toggle_at(self, gray: np.ndarray, x: float, y: float, near_px: float = 28) -> tuple[str, Raid]:
+    def toggle_at(self, gray: np.ndarray, x: float, y: float, near_px: float = 28,
+                  houses: list | None = None, tol: float = 30) -> tuple[str, Raid]:
         """F2: removes the mark under the cursor (x, y in work pixels), or adds one.
 
+        houses: house icons on screen (work px) when this is the in-match map; the new mark
+        remembers their layout, and marks of another match (other layout) are left alone.
         Returns ("removed" | "added", raid)."""
         with self.lock:
             found = self.locate(gray, learn=False)
             if found:
                 vid, to_screen, _ = found
                 for r in self.raids:
-                    if r.view == vid:
+                    if r.view == vid and same_match(r, to_screen, houses or [], tol, gray.shape[1::-1]):
                         sx, sy = to_screen @ (r.x, r.y, 1)
                         if np.hypot(sx - x, sy - y) <= near_px:
                             self.raids.remove(r)
@@ -250,7 +256,10 @@ class RaidBook:
                 vx, vy = x, y
                 zoom = 1.0
             view.count += 1
-            r = Raid(uuid.uuid4().hex[:8], view.id, float(vx), float(vy), time.time(), f"Base {view.count}", zoom=zoom)
+            inv = _invert(to_screen) if found else np.float64([[1, 0, 0], [0, 1, 0]])
+            sig = [[round(float(v), 1) for v in inv @ (hx, hy, 1)] for hx, hy in (houses or [])]
+            r = Raid(uuid.uuid4().hex[:8], view.id, float(vx), float(vy), time.time(), f"Base {view.count}",
+                     zoom=zoom, houses=sig)
             self.raids.append(r)
             self.save()
             return "added", r
@@ -314,16 +323,14 @@ def find_houses(bgr: np.ndarray, x: float, y: float, radius: float) -> list[Hous
     x1, y1 = min(w_img, int(x + pad) + 1), min(h_img, int(y + pad) + 1)
     if x1 - x0 < 8 or y1 - y0 < 8:
         return []
-    crop = bgr[y0:y1, x0:x1].astype(np.int16)
-    b, g, r = crop[..., 0], crop[..., 1], crop[..., 2]
-    mn, mx = crop.min(2), crop.max(2)
+    crop = np.ascontiguousarray(bgr[y0:y1, x0:x1])
     k = max(3, round(h_img / 300)) + 2
     ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
     lo, hi = 0.012 * h_img, 0.08 * h_img
     out = []
-    for own, mask in ((False, (mn > 228) & (mx - mn < 22)),
-                      (True, (g > 200) & (r > 140) & (b < 120) & (g - b > 110))):
-        m = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, ker)
+    for own, mask in ((False, cv2.inRange(crop, (229, 229, 229), (255, 255, 255))),   # white house
+                      (True, cv2.inRange(crop, (0, 200, 140), (110, 255, 255)))):     # lime green: yours
+        m = cv2.morphologyEx(mask, cv2.MORPH_OPEN, ker)
         n, _, st, cen = cv2.connectedComponentsWithStats(m)
         for i in range(1, n):
             _, _, w, h, a = st[i]
@@ -338,6 +345,39 @@ def find_houses(bgr: np.ndarray, x: float, y: float, radius: float) -> list[Hous
 # -- presentation helpers (shared by the overlay and the settings tab) ----------------
 def map_scale(m: np.ndarray) -> float:
     return float(np.hypot(m[0, 0], m[1, 0]))
+
+
+def same_match(r: Raid, to_screen: np.ndarray, houses: list, tol: float, size) -> bool:
+    """Is this mark from the match on screen? (always true for world-map marks)
+
+    Every match puts its houses in other places. A mark made on the in-match map keeps the
+    layout of the houses it saw; it is shown again only if its own house is on screen and
+    the houses on screen are the ones it saw, no more, no less (a little shift is fine)."""
+    if not r.houses:
+        return True
+    w, h = size
+    pts = np.float64(houses).reshape(-1, 2)
+
+    def found(vx, vy):
+        sx, sy = to_screen @ (vx, vy, 1)
+        if not (0 <= sx < w and 0 <= sy < h):
+            return None  # off screen: can't tell
+        return bool(len(pts)) and float(np.hypot(*(pts - (sx, sy)).T).min()) <= tol
+
+    if found(r.x, r.y) is False:
+        return False
+    # compare both ways on what the screen shows: houses it saw that are missing, and houses
+    # here that it never saw, both mean another match (houses often reuse nearby spots)
+    sig = np.float64([to_screen @ (vx, vy, 1) for vx, vy in r.houses])
+    def inside(a):  # away from the edges, where an icon may be cut and not seen
+        return a[(a[:, 0] >= tol) & (a[:, 0] < w - tol) & (a[:, 1] >= tol) & (a[:, 1] < h - tol)]
+
+    sig, pts = inside(sig), inside(pts)
+    if not len(sig) or not len(pts):
+        return True
+    d = np.hypot(sig[:, None, 0] - pts[None, :, 0], sig[:, None, 1] - pts[None, :, 1])
+    hits = int(min((d.min(1) <= tol).sum(), (d.min(0) <= tol).sum()))
+    return hits >= 0.75 * max(len(sig), len(pts))
 
 
 FAR = 0.5  # shown as an area once the map is zoomed out below half the zoom the base was marked at

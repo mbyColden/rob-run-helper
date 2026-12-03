@@ -515,13 +515,17 @@ class App:
             full, _ = self.grab(dict(self.monitor))
             gray, f = to_work(full)
             x, y = self.cursor_pos()
-            houses = find_houses(full, x, y, HOUSE_R * full.shape[0])
+            radius = HOUSE_R * full.shape[0]
+            houses = find_houses(full, x, y, radius)
             if houses and houses[0].own:
                 self.toast("C'est ta propre base, elle ne se marque pas", "#e8e6e3", 2500)
                 return
-            if houses:  # in-match map: the mark sits on the house icon itself
+            layout = None
+            if houses:  # in-match map: the mark sits on the house icon, and remembers this match's houses
                 x, y = houses[0].x, houses[0].y
-            what, r = self.raids.toggle_at(gray, x * f, y * f, near_px=34 * f * self.overlay.ui_scale)
+                layout = [(h.x * f, h.y * f) for h in self._all_houses(full) if not h.own]
+            what, r = self.raids.toggle_at(gray, x * f, y * f, near_px=34 * f * self.overlay.ui_scale,
+                                           houses=layout, tol=radius * f)
         except Exception:
             log.exception("marking a raid failed")
             self.toast("Impossible de marquer cette base. Détails dans helper.log.", "#f87171", 4000)
@@ -537,26 +541,29 @@ class App:
         if self.settings is not None:
             self.overlay.call(lambda: self.settings.select(getattr(self.settings, "_page", "settings")))
 
-    def _snap(self, full, near: list) -> list:
+    @staticmethod
+    def _all_houses(full):
+        from .raids import find_houses
+        h, w = full.shape[:2]
+        return find_houses(full, w / 2, h / 2, float(np.hypot(w, h)))
+
+    def _snap(self, houses: list, radius: float, near: list) -> list:
         """Moves each mark onto the house icon really on screen near it.
 
-        Houses shift a little with the zoom and from one map to another, so nothing is
-        trusted as fixed: every frame each mark looks for its house around where the map
-        says it should be. The last offset is kept briefly so a missed frame doesn't jump."""
-        from .raids import HOUSE_R, find_houses
+        Houses shift a little with the zoom, so nothing is trusted as fixed: every frame each
+        mark takes the free house closest to where the map says it should be. The last offset
+        is kept briefly so a missed frame doesn't make it jump."""
         now = time.monotonic()
-        radius = HOUSE_R * full.shape[0]
         taken, out = set(), []
         for sx, sy, r in near:
-            target = None
-            for h in find_houses(full, sx, sy, radius):
-                key = (round(h.x), round(h.y))
-                if not h.own and key not in taken:
-                    taken.add(key)
-                    target = (h.x, h.y)
-                    break
-            if target is not None:
-                self._snaps[r.id] = (target[0] - sx, target[1] - sy, now)
+            best = None
+            for i, h in enumerate(houses):
+                d = float(np.hypot(h.x - sx, h.y - sy))
+                if not h.own and i not in taken and d <= radius and (best is None or d < best[0]):
+                    best = (d, i, h)
+            if best is not None:
+                taken.add(best[1])
+                self._snaps[r.id] = (best[2].x - sx, best[2].y - sy, now)
             off = self._snaps.get(r.id)
             if off and now - off[2] < 1.0:
                 sx, sy = sx + off[0], sy + off[1]
@@ -564,23 +571,33 @@ class App:
         return out
 
     def _map_marks(self, view_id: str, to_screen: np.ndarray, f: float, full=None):
-        from .raids import FAR, age_color, age_text, group_far, map_scale
+        from .raids import FAR, HOUSE_R, age_color, age_text, group_far, map_scale, same_match
         from .render import MapMark, MapPanel
         book = self.raids
         delay = book.delay_min
         marks, rows = [], []
         near, far = [], []
         zoom_now = map_scale(to_screen)
+        houses, radius = [], 0.0
+        if full is not None and any(r.houses and r.view == view_id for r in book.raids):
+            houses = self._all_houses(full)  # in-match map: which houses are on screen right now
+            radius = HOUSE_R * full.shape[0]
+            work = [(h.x * f, h.y * f) for h in houses if not h.own]
+            size = (round(full.shape[1] * f), round(full.shape[0] * f))
+        here = []
         for r in book.sorted_raids():
             m = r.minutes()
             c = age_color(m, delay)
             rows.append((r.name, age_text(m, delay, short=True), c, m >= delay))
             if r.view != view_id:
                 continue
+            if r.houses and not (houses and same_match(r, to_screen, work, radius * f, size)):
+                continue  # a mark from another match: its houses aren't here
+            here.append(rows[-1])
             sx, sy = to_screen @ (r.x, r.y, 1)
             (far if zoom_now < FAR * r.zoom else near).append((sx / f, sy / f, r))
-        if full is not None:
-            near = self._snap(full, near)
+        if houses:
+            near = self._snap(houses, radius, near)
         for sx, sy, r in near:  # zoomed in (numbered view): exactly which base
             m = r.minutes()
             marks.append(MapMark(round(sx), round(sy), age_color(m, delay), min(1.0, m / delay), r.name,
@@ -596,7 +613,12 @@ class App:
                                  age_text(m, delay), count=len(g)))
         n = len(book.raids)
         from .raids import delay_text
-        panel = MapPanel("BASES RAIDÉES", f"{n} base{'s' if n > 1 else ''} · délai {delay_text(delay)}", rows)
+        if houses:  # in-match map: only this match's bases, other matches don't matter here
+            k = len(here)
+            panel = MapPanel("CETTE PARTIE", f"{k} base{'s' if k > 1 else ''} raidée{'s' if k > 1 else ''}"
+                             f" · {n} au total", here)
+        else:
+            panel = MapPanel("BASES RAIDÉES", f"{n} base{'s' if n > 1 else ''} · délai {delay_text(delay)}", rows)
         return marks, panel
 
     def _map_loop(self):
