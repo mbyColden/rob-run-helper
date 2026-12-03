@@ -244,6 +244,7 @@ class App:
         from .raids import RaidBook
         self.raids = RaidBook(app_dir() / "raids")
         self._inv_open = False
+        self._snaps: dict[str, tuple[float, float, float]] = {}  # raid id -> offset to its house icon
         self._map_force = False
         self._last_full = 0.0
         self._last_img = None
@@ -509,11 +510,17 @@ class App:
 
     def mark_raid(self):
         """F2: marks the base under the mouse as raided, or removes the mark that's there."""
-        from .raids import to_work
+        from .raids import HOUSE_R, find_houses, to_work
         try:
             full, _ = self.grab(dict(self.monitor))
             gray, f = to_work(full)
             x, y = self.cursor_pos()
+            houses = find_houses(full, x, y, HOUSE_R * full.shape[0])
+            if houses and houses[0].own:
+                self.toast("C'est ta propre base, elle ne se marque pas", "#e8e6e3", 2500)
+                return
+            if houses:  # in-match map: the mark sits on the house icon itself
+                x, y = houses[0].x, houses[0].y
             what, r = self.raids.toggle_at(gray, x * f, y * f, near_px=34 * f * self.overlay.ui_scale)
         except Exception:
             log.exception("marking a raid failed")
@@ -530,7 +537,33 @@ class App:
         if self.settings is not None:
             self.overlay.call(lambda: self.settings.select(getattr(self.settings, "_page", "settings")))
 
-    def _map_marks(self, view_id: str, to_screen: np.ndarray, f: float):
+    def _snap(self, full, near: list) -> list:
+        """Moves each mark onto the house icon really on screen near it.
+
+        Houses shift a little with the zoom and from one map to another, so nothing is
+        trusted as fixed: every frame each mark looks for its house around where the map
+        says it should be. The last offset is kept briefly so a missed frame doesn't jump."""
+        from .raids import HOUSE_R, find_houses
+        now = time.monotonic()
+        radius = HOUSE_R * full.shape[0]
+        taken, out = set(), []
+        for sx, sy, r in near:
+            target = None
+            for h in find_houses(full, sx, sy, radius):
+                key = (round(h.x), round(h.y))
+                if not h.own and key not in taken:
+                    taken.add(key)
+                    target = (h.x, h.y)
+                    break
+            if target is not None:
+                self._snaps[r.id] = (target[0] - sx, target[1] - sy, now)
+            off = self._snaps.get(r.id)
+            if off and now - off[2] < 1.0:
+                sx, sy = sx + off[0], sy + off[1]
+            out.append((sx, sy, r))
+        return out
+
+    def _map_marks(self, view_id: str, to_screen: np.ndarray, f: float, full=None):
         from .raids import FAR, age_color, age_text, group_far, map_scale
         from .render import MapMark, MapPanel
         book = self.raids
@@ -546,6 +579,8 @@ class App:
                 continue
             sx, sy = to_screen @ (r.x, r.y, 1)
             (far if zoom_now < FAR * r.zoom else near).append((sx / f, sy / f, r))
+        if full is not None:
+            near = self._snap(full, near)
         for sx, sy, r in near:  # zoomed in (numbered view): exactly which base
             m = r.minutes()
             marks.append(MapMark(round(sx), round(sy), age_color(m, delay), min(1.0, m / delay), r.name,
@@ -594,7 +629,7 @@ class App:
                     smooth = (vid, M)
                     visible_until = now + 0.4
                     self._map_force = False
-                    marks, panel = self._map_marks(vid, M, f)
+                    marks, panel = self._map_marks(vid, M, f, full)
                     self.overlay.call(self.overlay.draw_map, marks, panel, hint)
                 elif smooth is not None and now > visible_until:
                     self.overlay.call(self.overlay.clear_map)
