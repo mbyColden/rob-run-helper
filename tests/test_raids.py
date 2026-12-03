@@ -65,3 +65,26 @@ def test_colours_and_texts():
     assert age_text(60, 60) == "raidable ?" and age_color(60, 60) == (120, 230, 140)
     assert age_color(0, 60)[0] > age_color(0, 60)[1]   # red right after the raid
     assert time.time() > 0
+
+
+def _house(img, cx, cy, s, color):
+    """Draws a simple house icon (roof + body with a door) like the in-match map."""
+    import cv2
+    pts = np.int32([[cx - s, cy - s // 5], [cx, cy - s], [cx + s, cy - s // 5]])
+    cv2.fillPoly(img, [pts], color)
+    cv2.rectangle(img, (cx - 3 * s // 4, cy - s // 5), (cx + 3 * s // 4, cy + s), color, -1)
+    cv2.rectangle(img, (cx - s // 4, cy + s // 4), (cx + s // 4, cy + s), (90, 120, 160), -1)
+
+
+def test_find_houses_snaps_to_white_house_and_knows_own_base():
+    from robrun_helper.raids import find_houses
+    img = np.full((1440, 2560, 3), (96, 135, 175), np.uint8)
+    _house(img, 800, 600, 16, (242, 242, 242))
+    _house(img, 880, 640, 16, (50, 251, 196))          # own base, lime green
+    import cv2
+    cv2.putText(img, "DUNES DU NORD", (700, 560), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (240, 240, 240), 2)
+    hs = find_houses(img, 812, 590, 46)
+    assert hs and not hs[0].own and abs(hs[0].x - 800) < 3 and abs(hs[0].y - 605) < 6
+    hs = find_houses(img, 876, 636, 46)
+    assert hs[0].own
+    assert find_houses(img, 1500, 1000, 46) == []

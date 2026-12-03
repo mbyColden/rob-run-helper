@@ -291,6 +291,50 @@ class RaidBook:
         return sorted(self.raids, key=lambda r: -r.t)
 
 
+# -- house icons (in-match map) ---------------------------------------------------------
+HOUSE_R = 0.032  # how far (in screen heights) a mark looks for its house icon
+
+
+@dataclass
+class House:
+    x: float
+    y: float
+    own: bool  # lime green = your own base
+
+
+def find_houses(bgr: np.ndarray, x: float, y: float, radius: float) -> list[House]:
+    """House icons near (x, y) in a full-resolution screenshot, nearest first.
+
+    The in-match map draws bases as solid white houses (yours in lime green). They can
+    shift a little between zoom levels and between maps, so marks snap to the icon that
+    is actually on screen instead of trusting a stored position. Only pixels are used."""
+    h_img, w_img = bgr.shape[:2]
+    pad = radius + 0.05 * h_img
+    x0, y0 = max(0, int(x - pad)), max(0, int(y - pad))
+    x1, y1 = min(w_img, int(x + pad) + 1), min(h_img, int(y + pad) + 1)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return []
+    crop = bgr[y0:y1, x0:x1].astype(np.int16)
+    b, g, r = crop[..., 0], crop[..., 1], crop[..., 2]
+    mn, mx = crop.min(2), crop.max(2)
+    k = max(3, round(h_img / 300)) + 2
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    lo, hi = 0.012 * h_img, 0.08 * h_img
+    out = []
+    for own, mask in ((False, (mn > 228) & (mx - mn < 22)),
+                      (True, (g > 200) & (r > 140) & (b < 120) & (g - b > 110))):
+        m = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, ker)
+        n, _, st, cen = cv2.connectedComponentsWithStats(m)
+        for i in range(1, n):
+            _, _, w, h, a = st[i]
+            if not (lo <= w <= hi and lo <= h <= hi and 0.7 <= w / h <= 1.4 and a / (w * h) >= 0.5):
+                continue
+            cx, cy = cen[i][0] + x0, cen[i][1] + y0
+            if np.hypot(cx - x, cy - y) <= radius:
+                out.append(House(float(cx), float(cy), own))
+    return sorted(out, key=lambda hs: np.hypot(hs.x - x, hs.y - y))
+
+
 # -- presentation helpers (shared by the overlay and the settings tab) ----------------
 def map_scale(m: np.ndarray) -> float:
     return float(np.hypot(m[0, 0], m[1, 0]))
