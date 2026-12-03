@@ -1,0 +1,94 @@
+# Builds the Windows app on GitHub's own servers from the tagged source code and
+# publishes it on the Releases page, with a SHA-256 checksum and a signed build
+# provenance attestation (proof that the file was built from this repository).
+#
+# To publish a version:  git tag v1.0.0 && git push origin v1.0.0
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write       # create the GitHub Release
+  id-token: write       # sign the build provenance attestation
+  attestations: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt nuitka==2.4.11 pytest
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Version number
+        id: ver
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || v="0.0.0"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      # Nuitka compiles the Python code to a native program. A "standalone" folder
+      # (not a self-extracting single file) triggers far fewer antivirus false positives.
+      - name: Build with Nuitka
+        run: >
+          python -m nuitka run_helper.py
+          --standalone
+          --assume-yes-for-downloads
+          --windows-console-mode=force
+          --include-package-data=robrun_helper
+          --nofollow-import-to=tkinter
+          --nofollow-import-to=pytest
+          --output-dir=build
+          --output-filename=RobRunHelper.exe
+          --company-name="ROB RUN helper (open source)"
+          --product-name="ROB RUN helper"
+          --file-description="ROB RUN overlay - reads the screen only"
+          --file-version=${{ steps.ver.outputs.version }}
+          --product-version=${{ steps.ver.outputs.version }}
+          --copyright="MIT License"
+
+      - name: Package
+        id: pkg
+        shell: pwsh
+        run: |
+          $name = "RobRunHelper-${{ github.ref_name }}-windows"
+          Rename-Item build/run_helper.dist $name
+          Copy-Item README.md, LICENSE "build/$name/"
+          Compress-Archive -Path "build/$name" -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+          "zip=$name.zip" >> $env:GITHUB_OUTPUT
+          "hash=$hash" >> $env:GITHUB_OUTPUT
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: ${{ steps.pkg.outputs.zip }}
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.pkg.outputs.zip }}
+            ${{ steps.pkg.outputs.zip }}.sha256
+          body: |
+            **Téléchargement :** `${{ steps.pkg.outputs.zip }}` ci-dessous. Dézippe-le, puis lance `RobRunHelper.exe`.
+
+            Construit automatiquement par GitHub Actions à partir du code de ce tag : aucun fichier n'a été envoyé à la main.
+
+            - SHA-256 : `${{ steps.pkg.outputs.hash }}`
+            - Vérifier la provenance : `gh attestation verify ${{ steps.pkg.outputs.zip }} --repo ${{ github.repository }}`
+            - Analyse antivirus : envoie le zip sur https://www.virustotal.com, ou cherche son SHA-256 dans l'onglet « Search ».

@@ -1,0 +1,382 @@
+{
+ "items": [
+  {
+   "slug": "alcohol",
+   "name": "Alcohol",
+   "category": "valuables",
+   "type": "Alcohol & Tobacco",
+   "rarity": 1,
+   "icon": "alcohol_box_1",
+   "size": "1 × 1",
+   "stack": 50,
+   "sell": 50,
+   "text": null
+  },
+  {
+   "slug": "black-pirate-bottle",
+   "name": "Black Pirate Bottle",
+   "category": "valuables",
+   "type": "Alcohol & Tobacco",
+   "rarity": 2,
+   "icon": "alcohol_1",
+   "size": "1 × 2",
+   "stack": 10,
+   "sell": 306,
+   "text": null
+  },
+  {
+   "slug": "car-perfume",
+   "name": "Car Perfume",
+   "category": "valuables",
+   "type": "Car Parts",
+   "rarity": 4,
+   "icon": "car_trinket_3",
+   "size": "1 × 1",
+   "stack": 3,
+   "sell": 2560,
+   "text": null
+  },
+  {
+   "slug": "deity-statue",
+   "name": "Deity Statue",
+   "category": "valuables",
+   "type": "Collectible",
+   "rarity": 4,
+   "icon": "antique_1",
+   "size": "1 × 2",
+   "stack": 3,
+   "sell": 4300,
+   "text": null
+  },
+  {
+   "slug": "ds-max-headphones",
+   "name": "DS MAX Headphones",
+   "category": "valuables",
+   "type": "Electronics",
+   "rarity": 4,
+   "icon": "headphones_3",
+   "size": "2 × 1",
+   "stack": 3,
+   "sell": 6916,
+   "text": null
+  },
+  {
+   "slug": "duchee-perfume",
+   "name": "DUCHEE Perfume",
+   "category": "valuables",
+   "type": "Goods",
+   "rarity": 5,
+   "icon": "perfume_5",
+   "size": "1 × 1",
+   "stack": null,
+   "sell": 20226,
+   "text": null
+  },
+  {
+   "slug": "glucometer",
+   "name": "Glucometer",
+   "category": "valuables",
+   "type": "Medical Goods",
+   "rarity": 4,
+   "icon": "pharma_tools_3",
+   "size": "1 × 1",
+   "stack": 3,
+   "sell": 3816,
+   "text": null
+  },
+  {
+   "slug": "happy-forester-bottle",
+   "name": "Happy Forester Bottle",
+   "category": "valuables",
+   "type": "Alcohol & Tobacco",
+   "rarity": 2,
+   "icon": "alcohol_4",
+   "size": "1 × 2",
+   "stack": 10,
+   "sell": 290,
+   "text": null
+  },
+  {
+   "slug": "maffi-ring",
+   "name": "MAFFI Ring",
+   "category": "valuables",
+   "type": "Jewellery",
+   "rarity": 4,
+   "icon": "ring_5",
+   "size": "1 × 1",
+   "stack": 3,
+   "sell": 5078,
+   "text": null
+  },
+  {
+   "slug": "nightfall-collectible-knife",
+   "name": "Nightfall Collectible Knife",
+   "category": "valuables",
+   "type": "Collectible",
+   "rarity": 5,
+   "icon": "blade_5",
+   "size": "2 × 1",
+   "stack": null,
+   "sell": 27784,
+   "text": null
+  },
+  {
+   "slug": "old-pocket-bottle",
+   "name": "Old Pocket Bottle",
+   "category": "valuables",
+   "type": "Alcohol & Tobacco",
+   "rarity": 4,
+   "icon": "alcohol_10",
+   "size": "1 × 2",
+   "stack": 3,
+   "sell": 4760,
+   "text": null
+  },
+  {
+   "slug": "premium-multitool",
+   "name": "Premium Multitool",
+   "category": "valuables",
+   "type": "Gear",
+   "rarity": 4,
+   "icon": "equipment_10",
+   "size": "1 × 1",
+   "stack": 3,
+   "sell": 2640,
+   "text": null
+  },
+  {
+   "slug": "racer-keychain",
+   "name": "Racer Keychain",
+   "category": "valuables",
+   "type": "Car Parts",
+   "rarity": 4,
+   "icon": "car_trinket_4",
+   "size": "1 × 1",
+   "stack": 3,
+   "sell": 2200,
+   "text": null
+  },
+  {
+   "slug": "rc-5-56-mk1",
+   "name": "RC 5.56 Mk1",
+   "category": "weapons",
+   "type": "Assault Rifle",
+   "rarity": 4,
+   "icon": "rc556_m1",
+   "size": "4 × 2",
+   "stack": null,
+   "sell": 12800,
+   "text": null
+  },
+  {
+   "slug": "redolive-lighter",
+   "name": "RedOlive Lighter",
+   "category": "valuables",
+   "type": "Goods",
+   "rarity": 4,
+   "icon": "lighter_3",
+   "size": "1 × 1",
+   "stack": 3,
+   "sell": 2976,
+   "text": null
+  },
+  {
+   "slug": "safe-key-10",
+   "name": "Safe Key",
+   "category": "keys-tools",
+   "type": "Key",
+   "rarity": 2,
+   "icon": "safe_key_10",
+   "size": "1 × 1",
+   "stack": null,
+   "sell": 500,
+   "text": "Opens the safe in the Pharmacy in Downtown."
+  },
+  {
+   "slug": "safe-key-3",
+   "name": "Safe Key",
+   "category": "keys-tools",
+   "type": "Key",
+   "rarity": 2,
+   "icon": "safe_key_3",
+   "size": "1 × 1",
+   "stack": null,
+   "sell": 500,
+   "text": "Opens the safe in the Strip Club."
+  },
+  {
+   "slug": "severka-bottle",
+   "name": "Severka Bottle",
+   "category": "valuables",
+   "type": "Alcohol & Tobacco",
+   "rarity": 2,
+   "icon": "alcohol_8",
+   "size": "1 × 2",
+   "stack": 10,
+   "sell": 344,
+   "text": null
+  },
+  {
+   "slug": "skydragon-lighter",
+   "name": "SkyDragon Lighter",
+   "category": "valuables",
+   "type": "Goods",
+   "rarity": 5,
+   "icon": "lighter_5",
+   "size": "1 × 1",
+   "stack": null,
+   "sell": 20820,
+   "text": null
+  },
+  {
+   "slug": "vial-with-liquid",
+   "name": "Vial With Liquid",
+   "category": "valuables",
+   "type": "Medical Goods",
+   "rarity": 4,
+   "icon": "vial_2",
+   "size": "1 × 1",
+   "stack": 3,
+   "sell": 3290,
+   "text": null
+  },
+  {
+   "slug": "ztx-console",
+   "name": "ZTX Console",
+   "category": "valuables",
+   "type": "Electronics",
+   "rarity": 4,
+   "icon": "console_3",
+   "size": "1 × 2",
+   "stack": 3,
+   "sell": 5980,
+   "text": null
+  }
+ ],
+ "collections": [
+  {
+   "id": "kc5cd76fd",
+   "reward": "Collection Crate",
+   "rewardSell": 50000,
+   "itemsSell": 1440,
+   "need": [
+    [
+     "black-pirate-bottle",
+     1
+    ],
+    [
+     "severka-bottle",
+     1
+    ],
+    [
+     "happy-forester-bottle",
+     1
+    ],
+    [
+     "alcohol",
+     10
+    ]
+   ]
+  },
+  {
+   "id": "kd0bd049e",
+   "reward": "Collection Crate",
+   "rewardSell": 150000,
+   "itemsSell": 11406,
+   "need": [
+    [
+     "deity-statue",
+     1
+    ],
+    [
+     "vial-with-liquid",
+     1
+    ],
+    [
+     "glucometer",
+     1
+    ]
+   ]
+  },
+  {
+   "id": "kd3fe7c65",
+   "reward": "Collection Crate",
+   "rewardSell": 150000,
+   "itemsSell": 17974,
+   "need": [
+    [
+     "ztx-console",
+     1
+    ],
+    [
+     "ds-max-headphones",
+     1
+    ],
+    [
+     "maffi-ring",
+     1
+    ]
+   ]
+  },
+  {
+   "id": "k08ab9659",
+   "reward": "Collection Crate",
+   "rewardSell": 150000,
+   "itemsSell": 9060,
+   "need": [
+    [
+     "deity-statue",
+     1
+    ],
+    [
+     "car-perfume",
+     1
+    ],
+    [
+     "racer-keychain",
+     1
+    ]
+   ]
+  },
+  {
+   "id": "k23f26e39",
+   "reward": "Collection Crate",
+   "rewardSell": 150000,
+   "itemsSell": 27632,
+   "need": [
+    [
+     "old-pocket-bottle",
+     4
+    ],
+    [
+     "premium-multitool",
+     1
+    ],
+    [
+     "redolive-lighter",
+     2
+    ]
+   ]
+  },
+  {
+   "id": "k078c1570",
+   "reward": "Collection Crate",
+   "rewardSell": 500000,
+   "itemsSell": 68830,
+   "need": [
+    [
+     "nightfall-collectible-knife",
+     1
+    ],
+    [
+     "skydragon-lighter",
+     1
+    ],
+    [
+     "duchee-perfume",
+     1
+    ]
+   ]
+  }
+ ]
+}
