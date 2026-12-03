@@ -102,6 +102,8 @@ def run_app(offline: bool):
                     "ou appuie sur F1 en jeu pour ouvrir les réglages.", error=False)
         return
     log.info("ROB RUN helper %s starting", __version__)
+    from .tkfix import install
+    install()
     try:
         def load(step):
             step("Chargement des prix (MetaForge)…")

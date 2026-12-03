@@ -79,8 +79,19 @@ class _LayeredWindow:
         bmi = BITMAPINFOHEADER()
         bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
         bmi.biWidth, bmi.biHeight, bmi.biPlanes, bmi.biBitCount = w, -h, 1, 32  # top-down
+        # every handle is pointer-sized: without these types ctypes passes them as 32-bit ints,
+        # which fails ("int too long to convert") whenever Windows hands out a high handle value
         u32.GetDC.restype = wt.HDC
+        u32.GetDC.argtypes = [wt.HWND]
+        u32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+        u32.RegisterClassExW.argtypes = [ctypes.c_void_p]
+        u32.RegisterClassExW.restype = wt.ATOM
+        k32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
         g32.CreateCompatibleDC.restype = wt.HDC
+        g32.CreateCompatibleDC.argtypes = [wt.HDC]
+        g32.SelectObject.restype = wt.HGDIOBJ
+        g32.DeleteDC.argtypes = [wt.HDC]
+        g32.DeleteObject.argtypes = [wt.HGDIOBJ]
         g32.CreateDIBSection.restype = wt.HBITMAP
         g32.CreateDIBSection.argtypes = [wt.HDC, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p), wt.HANDLE, wt.DWORD]
         g32.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
@@ -119,6 +130,9 @@ class _LayeredWindow:
 
     def close(self):
         self.user32.DestroyWindow(self.hwnd)
+        self.gdi32.DeleteDC(self.mem_dc)
+        self.gdi32.DeleteObject(self.hbmp)
+        self.user32.ReleaseDC(None, self.screen_dc)
 
 
 class Overlay:

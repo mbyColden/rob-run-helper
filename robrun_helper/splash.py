@@ -62,6 +62,9 @@ def with_splash(work):
 
     poll()
     root.mainloop()
+    del msg, bar, logo, root
+    import gc
+    gc.collect()  # free this window's Tk objects here, on the main thread (see tkfix.py)
     if "error" in result:
         raise result["error"]
     return result["value"]
