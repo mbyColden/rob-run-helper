@@ -46,7 +46,7 @@ class Config:
     panel_y: int = 330
     hotkeys: dict = field(default_factory=lambda: {
         "scan": "F8", "auto": "F9", "clear": "F10", "calibrate": "F7", "debug": "F6", "quit": "ctrl+F12",
-        "settings": "F1"})
+        "settings": "F1", "raid": "F2"})
 
     @classmethod
     def path(cls) -> Path:
@@ -241,6 +241,10 @@ class App:
         self._icons: dict = {}
         self._last_dets: list[Detection] = []
         self.changes = ChangeTracker()
+        from .raids import RaidBook
+        self.raids = RaidBook(app_dir() / "raids")
+        self._inv_open = False
+        self._map_force = False
         self._last_full = 0.0
         self._last_img = None
         size = [self.monitor["width"], self.monitor["height"]]
@@ -476,6 +480,7 @@ class App:
                         log.info("grid visible but gate closed: learning the gate again")
                         self.gate.learn(full, self.monitor)
                         is_open = True
+                self._inv_open = is_open
                 if is_open:
                     self.scan()
                     was_open = True
@@ -488,6 +493,101 @@ class App:
             except Exception:
                 log.exception("loop error")
                 time.sleep(1)
+
+    # -- raided bases on the map --------------------------------------------------------
+    MAP_FPS = 12
+
+    def cursor_pos(self) -> tuple[int, int]:
+        """Mouse position relative to the monitor (screen centre where unavailable)."""
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+            pt = wintypes.POINT()
+            if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+                return pt.x - self.monitor["left"], pt.y - self.monitor["top"]
+        return self.monitor["width"] // 2, self.monitor["height"] // 2
+
+    def mark_raid(self):
+        """F2: marks the base under the mouse as raided, or removes the mark that's there."""
+        from .raids import to_work
+        try:
+            full, _ = self.grab(dict(self.monitor))
+            gray, f = to_work(full)
+            x, y = self.cursor_pos()
+            what, r = self.raids.toggle_at(gray, x * f, y * f, near_px=34 * f * self.overlay.ui_scale)
+        except Exception:
+            log.exception("marking a raid failed")
+            self.toast("Impossible de marquer cette base. Détails dans helper.log.", "#f87171", 4000)
+            return
+        if what == "added":
+            self.toast(f"{r.name} marquée comme raidée · F1 › Raids pour ajouter une note", "#f87171", 2500)
+        else:
+            self.toast(f"Marque retirée : {r.name}", "#e8e6e3", 2000)
+        self.raids_changed()
+
+    def raids_changed(self):
+        self._map_force = True
+        if self.settings is not None:
+            self.overlay.call(lambda: self.settings.select(getattr(self.settings, "_page", "settings")))
+
+    def _map_marks(self, view_id: str, to_screen: np.ndarray, f: float):
+        from .raids import age_color, age_text
+        from .render import MapMark, MapPanel
+        book = self.raids
+        delay = book.delay_min
+        marks, rows = [], []
+        for r in book.sorted_raids():
+            m = r.minutes()
+            c = age_color(m, delay)
+            rows.append((r.name, age_text(m, delay, short=True), c, m >= delay))
+            if r.view != view_id:
+                continue
+            sx, sy = to_screen @ (r.x, r.y, 1)
+            marks.append(MapMark(round(sx / f), round(sy / f), c, min(1.0, m / delay), r.name, age_text(m, delay)))
+        n = len(book.raids)
+        from .raids import delay_text
+        panel = MapPanel("BASES RAIDÉES", f"{n} base{'s' if n > 1 else ''} · délai {delay_text(delay)}", rows)
+        return marks, panel
+
+    def _map_loop(self):
+        """While a map you marked on is on screen, keeps the marks on it (follows pan and zoom)."""
+        from .raids import to_work
+        smooth = None
+        visible_until = 0.0
+        hk = self.cfg.hotkeys
+        hint = f"{hk.get('raid', 'F2')}  marquer / démarquer la base sous la souris   ·   {hk.get('settings', 'F1')}  onglet Raids"
+        while True:
+            t0 = time.monotonic()
+            try:
+                book = self.raids
+                if not (self.auto and book.show_on_map and book.views) or self._inv_open:
+                    if smooth is not None:
+                        self.overlay.call(self.overlay.clear_map)
+                        smooth = None
+                    time.sleep(0.25)
+                    continue
+                full, _ = self.grab(dict(self.monitor))
+                gray, f = to_work(full)
+                found = book.locate(gray)
+                now = time.monotonic()
+                if found:
+                    vid, M, _ = found
+                    # steady marks: ignore sub-pixel jitter, follow real moves at once
+                    if smooth is not None and smooth[0] == vid and np.abs(smooth[1] - M).max() < 0.75 \
+                            and not self._map_force:
+                        M = smooth[1]
+                    smooth = (vid, M)
+                    visible_until = now + 0.4
+                    self._map_force = False
+                    marks, panel = self._map_marks(vid, M, f)
+                    self.overlay.call(self.overlay.draw_map, marks, panel, hint)
+                elif smooth is not None and now > visible_until:
+                    self.overlay.call(self.overlay.clear_map)
+                    smooth = None
+            except Exception:
+                log.exception("map loop error")
+                time.sleep(1)
+            time.sleep(max(0.0, 1 / self.MAP_FPS - (time.monotonic() - t0)))
 
     # -- actions -----------------------------------------------------------------------
     def toggle_auto(self):
@@ -551,6 +651,7 @@ class App:
         from .branding import app_icon
         menu = pystray.Menu(
             pystray.MenuItem("Réglages", lambda: self.open_settings(), default=True),
+            pystray.MenuItem("Bases raidées", lambda: self.overlay.call(lambda: self.settings and self.settings.show_raids())),
             pystray.MenuItem("Scan automatique", lambda: self.toggle_auto(), checked=lambda _: self.auto),
             pystray.MenuItem("Recalibrer", lambda: self.request_calibrate()),
             pystray.Menu.SEPARATOR,
@@ -577,10 +678,12 @@ class App:
             hk["calibrate"]: self.request_calibrate,
             hk["debug"]: lambda: threading.Thread(target=self.debug_shot, daemon=True).start(),
             hk["settings"]: self.open_settings,
+            hk.get("raid", "F2"): lambda: threading.Thread(target=self.mark_raid, daemon=True).start(),
             hk["quit"]: self.quit,
         }
         HotkeyThread(actions).start()
         threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._map_loop, daemon=True).start()
         self.start_tray()
         if self.ready:
             msg = (f"ROB RUN helper actif · {hk['settings']} réglages · {hk['auto']} pause · {hk['quit']} quitter")
