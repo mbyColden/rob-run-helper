@@ -11,6 +11,7 @@
 - 🔑 **Clés repérées**, avec ce qu'elles ouvrent.
 - 📋 **Panneau Collections** : ce que tu as, ce qui manque, et le gain par rapport à la revente.
 - ⚡ **Automatique** : le scan se lance dès qu'un inventaire est ouvert et s'efface à la fermeture. Aucun réglage au premier lancement, et ça s'adapte tout seul si tu changes de résolution.
+- 🎯 **Bases raidées** : sur la carte, **F2** marque la base sous la souris avec un chrono « il y a 12 min » qui passe au vert quand elle redevient raidable. Les marques suivent la carte quand tu zoomes ou la déplaces.
 - ⚙️ **Menu de réglages** (**F1** ou l'icône près de l'horloge) : choisis les caisses à encadrer (or, violet, vert), les clés, les prix, les quantités et le panneau.
 
 | Objets à garder | Panneau | Clés |
