@@ -128,13 +128,6 @@ jobs:
             ${{ steps.pkg.outputs.zip }}
             SHA256SUMS.txt
           body: |
-            **Téléchargement :** `${{ steps.pkg.outputs.exe }}` ci-dessous (${{ steps.pkg.outputs.mb }} Mo), un seul fichier : lance-le, c'est tout. Le premier lancement prend quelques secondes de plus.
+            **Télécharger :** `${{ steps.pkg.outputs.exe }}` (${{ steps.pkg.outputs.mb }} Mo). Antivirus qui bloque : prends le `.zip`.
 
-            Si ton antivirus bloque le `.exe`, prends plutôt `${{ steps.pkg.outputs.zip }}` : c'est le même programme, en dossier, que les antivirus acceptent plus facilement. Dézippe-le, puis lance `RobRunHelper.exe`.
-
-            Construit automatiquement par GitHub Actions à partir du code de ce tag : aucun fichier n'a été envoyé à la main.
-
-            - SHA-256 du .exe : `${{ steps.pkg.outputs.exehash }}`
-            - SHA-256 du zip : `${{ steps.pkg.outputs.hash }}`
-            - Vérifier la provenance : `gh attestation verify ${{ steps.pkg.outputs.exe }} --repo ${{ github.repository }}`
-            - Analyse antivirus : envoie le fichier sur https://www.virustotal.com, ou cherche son SHA-256 dans l'onglet « Search ».
+            SHA-256 : `${{ steps.pkg.outputs.exehash }}`
