@@ -31,6 +31,7 @@ class Detection:
     h: int
     score: float
     count: int = 1   # stack size, filled in by the stack reader
+    scale: float = 0.0  # icon scale it was found at (internal)
 
 
 @dataclass
@@ -92,6 +93,8 @@ class Scanner:
         self.strict = strict or set()
         self.strict_threshold = strict_threshold
         self.skip: set[str] = set()  # items not looked for right now (settings)
+        self.templates_slugs = [t.slug for t in self.templates]
+        self._family: dict[str, list[str]] | None = None
         self.scale = scale
         self.threshold = threshold
         self.color_threshold = color_threshold
@@ -120,7 +123,14 @@ class Scanner:
                     continue
                 cg = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
                 cm = (cv2.resize(small_mask * 255, (cg.shape[1], cg.shape[0]), interpolation=cv2.INTER_AREA) > 128).astype(np.uint8)
-                coarse = (cg, cm) if min(cg.shape) >= 8 and cm.sum() >= 12 else None
+                if min(cg.shape) >= 8 and cm.sum() >= 12:
+                    # unmasked matching is several times faster; transparent pixels get the icon's
+                    # average grey so they don't pull the score either way
+                    cg = cg.copy()
+                    cg[cm == 0] = int(cg[cm > 0].mean())
+                    coarse = (cg, cm)
+                else:
+                    coarse = None
                 prepared.append((t, variants, coarse))
             self._cache = {key: prepared}  # keep only the current scale
         return self._cache[key]
@@ -149,7 +159,7 @@ class Scanner:
         if coarse is not None:
             # fast pass at half resolution...
             cg, cm = coarse
-            res = cv2.matchTemplate(coarse_gray, cg, cv2.TM_CCOEFF_NORMED, mask=cm)
+            res = cv2.matchTemplate(coarse_gray, cg, cv2.TM_CCOEFF_NORMED)
             seeds = [(cx * 2, cy * 2) for cx, cy, _ in
                      self._peaks(res, cg.shape[0], cg.shape[1], threshold - COARSE_MARGIN, MAX_PER_TEMPLATE * 2)]
         else:
@@ -161,10 +171,10 @@ class Scanner:
         for sx, sy in seeds:
             # ...then refine each candidate locally. Promising ones are also tried at
             # nearby sizes, and the best fit wins.
-            best = None
+            best, best_gray = None, 0.0
             for i in [mid] + [j for j in range(len(variants)) if j != mid]:
-                if i != mid and (best is None or best.score < threshold - 0.08):
-                    break
+                if i != mid and best_gray < threshold - 0.15:
+                    break  # not even close at the expected size: not this item
                 vg, vm, fb, fm = variants[i]
                 vh, vw = vg.shape
                 x1, y1 = max(0, sx + (tw - vw) // 2 - m), max(0, sy + (th - vh) // 2 - m)
@@ -173,6 +183,7 @@ class Scanner:
                     continue
                 r = np.nan_to_num(cv2.matchTemplate(roi, vg, cv2.TM_CCOEFF_NORMED, mask=vm), nan=0.0, posinf=0.0, neginf=0.0)
                 _, mx, _, loc = cv2.minMaxLoc(r)
+                best_gray = max(best_gray, mx)
                 if mx < threshold - 0.1:
                     continue
                 X, Y = round((x1 + loc[0]) / f), round((y1 + loc[1]) / f)
@@ -187,12 +198,16 @@ class Scanner:
                         continue
                     score = (score + c) / 2
                 if best is None or score > best.score:
-                    best = Detection(t.slug, X, Y, W, H, score)
+                    best = Detection(t.slug, X, Y, W, H, score, scale=self.scale_of(f, i))
             if best is not None and best.score >= threshold:
                 out.append(best)
         return nms(out)[:MAX_PER_TEMPLATE]
 
+    def scale_of(self, f: float, i: int) -> float:
+        return self._current_scale * SCALE_STEPS[i]
+
     def _scan_at(self, bgr: np.ndarray, scale: float, threshold: float, verify=True) -> list[Detection]:
+        self._current_scale = scale
         f = self._work_factor(scale)
         small = cv2.resize(bgr, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else bgr
         small_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
@@ -201,7 +216,62 @@ class Scanner:
         with ThreadPoolExecutor(self.workers) as ex:
             results = ex.map(lambda it: self._match_one(it, small_gray, coarse_gray, bgr, f, threshold, verify), prepared)
         dets = [d for r in results for d in r]
+        if verify:
+            self._settle_conflicts(dets, bgr)
         return nms(dets)
+
+    def _families(self) -> dict[str, list[str]]:
+        """Items that look alike in grey (same drawing, other colour), computed once."""
+        if self._family is None:
+            vecs, slugs = [], []
+            for t in self.templates:
+                g = cv2.cvtColor(cv2.resize(t.bgr, (16, 16), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
+                a = cv2.resize(t.alpha, (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+                v = np.concatenate([(g * a).ravel(), a.ravel() * 128])
+                v -= v.mean()
+                vecs.append(v / (np.linalg.norm(v) + 1e-6))
+                slugs.append(t.slug)
+            sim = np.array(vecs) @ np.array(vecs).T if vecs else np.zeros((0, 0))
+            cells = [t.cells for t in self.templates]
+            self._family = {s: [slugs[j] for j in np.nonzero(sim[i] > 0.9)[0] if j != i and cells[j] == cells[i]]
+                            for i, s in enumerate(slugs)}
+        return self._family
+
+    def _settle_conflicts(self, dets: list[Detection], bgr: np.ndarray):
+        """Look-alike items (the 14 safe keys...) are told apart again at full resolution,
+        where small differences show. Only done on those few spots, so it stays fast."""
+        fam = self._families()
+        by_slug = {t.slug: t for t in self.templates}
+        gray = None
+        for i, d in enumerate(dets):
+            rivals = {e.slug for e in dets if e is not d and iou(d, e) > 0.3}
+            cands = ({d.slug} | rivals | set(fam.get(d.slug, ()))) - self.skip
+            if len(cands) < 2:
+                continue
+            if gray is None:
+                gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            found = []
+            for slug, sc in ((c, self._current_scale * r) for c in cands for r in SCALE_STEPS):
+                fb, fm = _resize(by_slug[slug], sc)
+                m = 4
+                x0 = max(0, d.x + (d.w - fb.shape[1]) // 2 - m)
+                y0 = max(0, d.y + (d.h - fb.shape[0]) // 2 - m)
+                roi = gray[y0:y0 + fb.shape[0] + 2 * m, x0:x0 + fb.shape[1] + 2 * m]
+                if roi.shape[0] < fb.shape[0] or roi.shape[1] < fb.shape[1]:
+                    continue
+                tg = cv2.cvtColor(fb, cv2.COLOR_BGR2GRAY)
+                r = np.nan_to_num(cv2.matchTemplate(roi, tg, cv2.TM_CCOEFF_NORMED, mask=fm), nan=0.0, posinf=0.0, neginf=0.0)
+                _, mx, _, loc = cv2.minMaxLoc(r)
+                X, Y = x0 + loc[0], y0 + loc[1]
+                patch = bgr[Y:Y + fb.shape[0], X:X + fb.shape[1]]
+                c = _masked_color_corr(patch, fb, fm) if patch.shape[:2] == fb.shape[:2] else 0.0
+                found.append((float(mx), c, slug, X, Y, fb.shape[1], fb.shape[0], sc))
+            if not found:
+                continue
+            # the drawing must fit about as well as the best one; among those, colour decides
+            top_gray = max(f[0] for f in found)
+            g, c, slug, X, Y, w, h, sc = max((f for f in found if f[0] >= top_gray - 0.08), key=lambda f: f[1])
+            d.score, d.slug, d.x, d.y, d.w, d.h, d.scale = (g + c) / 2, slug, X, Y, w, h, sc
 
     # -- public --------------------------------------------------------
     def scan(self, bgr: np.ndarray, offset: tuple[int, int] = (0, 0)) -> list[Detection]:

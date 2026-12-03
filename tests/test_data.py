@@ -89,3 +89,18 @@ def test_app_icon():
     from robrun_helper.branding import app_icon
     im = app_icon(64)
     assert im.size == (64, 64) and im.getpixel((32, 32))[3] == 255 and im.getpixel((0, 0))[3] == 0
+
+
+def test_change_tracker():
+    import numpy as np
+    from robrun_helper.changes import ChangeTracker, merge
+    img = np.full((400, 600, 3), 40, np.uint8)
+    t = ChangeTracker()
+    assert t.update(img, 50) is None           # first look: scan everything
+    assert t.update(img.copy(), 50) == []      # nothing moved: nothing to do
+    img2 = img.copy()
+    img2[100:150, 200:250] = 220                # one item appears
+    (x, y, w, h), = t.update(img2, 50)
+    assert x <= 200 and y <= 100 and x + w >= 250 and y + h >= 150 and w * h < 0.2 * 400 * 600
+    assert t.update(np.full_like(img, 200), 50) is None   # everything changed: full scan
+    assert merge([(0, 0, 10, 10), (5, 5, 10, 10), (50, 50, 5, 5)]) == [(0, 0, 15, 15), (50, 50, 5, 5)]

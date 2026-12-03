@@ -12,7 +12,8 @@ from pathlib import Path
 import numpy as np
 
 from .data import GameData, ItemInfo, app_dir, fmt_money  # noqa: F401
-from .detect import CELL_TO_ICON, Detection, Scanner, load_template
+from .changes import ChangeTracker
+from .detect import CELL_TO_ICON, Detection, Scanner, load_template, nms
 from .icons import ensure_icons
 from .render import KEY as KEY_RGB, Box, SetRow, SetView, k, tier_key, tier_rgb
 
@@ -38,7 +39,7 @@ class Config:
     show_keys: bool = True
     min_price_to_show: int = 0       # hide price tags below this
     continuous: bool = True          # scan by itself whenever an inventory is open
-    scan_interval: float = 0.4       # pause between scans while an inventory is open
+    scan_interval: float = 0.1       # pause between looks while an inventory is open (unchanged = almost free)
     inventory_anchor: list[float] = field(default_factory=lambda: [0.905, 0.825, 0.075, 0.05])
     ui_scale: float | None = None    # size of labels and panel; default follows screen height (1.0 at 1440p)
     panel_x: int = 24                # where the collections panel goes (pixels)
@@ -57,6 +58,8 @@ class Config:
         if p.exists():
             try:
                 raw = json.loads(p.read_text("utf-8"))
+                if raw.get("version", 1) < 3:
+                    raw.pop("scan_interval", None)  # looks are much cheaper since v3: use the new default
                 if raw.get("version", 1) < 2:  # v1 config: take the new defaults for changed options
                     for k in ("show_all_prices", "min_price_to_show", "auto_interval", "hotkeys"):
                         raw.pop(k, None)
@@ -237,6 +240,8 @@ class App:
         self.tray = None
         self._icons: dict = {}
         self._last_dets: list[Detection] = []
+        self.changes = ChangeTracker()
+        self._last_full = 0.0
         self._last_img = None
         size = [self.monitor["width"], self.monitor["height"]]
         if cfg.calib_size and cfg.calib_size != size:
@@ -300,7 +305,11 @@ class App:
         return cell if cell and 0.03 * H <= cell <= 0.12 * H else None
 
     # -- scanning ----------------------------------------------------------------------
+    FULL_SCAN_EVERY = 5.0  # seconds: safety net on top of the change tracking
+
     def scan(self):
+        """Looks at the inventory. Only the parts that changed since the last look are scanned
+        again; a first look shows collection items and keys first, then prices."""
         if not self.busy.acquire(blocking=False):
             return
         try:
@@ -309,12 +318,19 @@ class App:
                 return
             t0 = time.perf_counter()
             img, off = self.grab()
-            dets = self.scanner.scan(img, off)
-            if self.cfg.read_stacks:
-                attach_counts(dets, img, off, self.data, self.cfg.cell_px)
+            regions = self.changes.update(img, self.cfg.cell_px)
+            if time.monotonic() - self._last_full > self.FULL_SCAN_EVERY:
+                regions = None
+            if regions == []:
+                return  # nothing moved: keep what's drawn
+            if regions is None:
+                dets = self._full_scan(img, off)
+            else:
+                dets = self._partial_scan(img, off, regions)
             self._last_dets = dets
             self.redraw()
             ms = (time.perf_counter() - t0) * 1000
+            log.debug("scan %s: %d items in %.0f ms", "full" if regions is None else f"{len(regions)} areas", len(dets), ms)
             if not self.auto:
                 self.toast(f"{len(dets)} objets reconnus ({ms:.0f} ms)", "#e8e6e3", 1500)
         except Exception as e:
@@ -322,6 +338,50 @@ class App:
             self.toast(f"Le scan a échoué ({e.__class__.__name__}). Détails dans helper.log.", "#f87171", 5000)
         finally:
             self.busy.release()
+
+    def _detect(self, img, off, skip: set[str] | None = None) -> list[Detection]:
+        saved = self.scanner.skip
+        if skip is not None:
+            self.scanner.skip = saved | skip
+        try:
+            dets = self.scanner.scan(img, off)
+        finally:
+            self.scanner.skip = saved
+        if self.cfg.read_stacks:
+            attach_counts(dets, img, off, self.data, self.cfg.cell_px)
+        return dets
+
+    def _full_scan(self, img, off) -> list[Detection]:
+        self._last_full = time.monotonic()
+        prices = set(self.scanner.strict) - self.scanner.skip
+        if not prices:
+            return self._detect(img, off)
+        # what matters most is on screen in a fraction of the time, prices follow
+        first = self._detect(img, off, skip=prices)
+        self._last_dets = first
+        self.redraw()
+        rest = self._detect(img, off, skip=set(self.scanner.templates_slugs) - prices)
+        return nms(first + rest)
+
+    def _partial_scan(self, img, off, regions) -> list[Detection]:
+        from .changes import overlaps, union, clip
+        H, W = img.shape[:2]
+        pad = round(self.cfg.cell_px / 2)
+        keep = []
+        for d in self._last_dets:
+            box = clip((d.x - off[0] - pad, d.y - off[1] - pad, d.w + 2 * pad, d.h + 2 * pad), W, H)
+            hit = [i for i, r in enumerate(regions) if overlaps(box, r)]
+            if hit:  # an item touched by a change is looked at again, in full
+                for i in hit:
+                    regions[i] = union(regions[i], box)
+            else:
+                keep.append(d)
+        found = []
+        for x, y, w, h in regions:
+            sub = np.ascontiguousarray(img[y:y + h, x:x + w])
+            if sub.size:
+                found += self._detect(sub, (off[0] + x, off[1] + y))
+        return nms(keep + found)
 
     def redraw(self):
         """Draws the last scan again with the current settings (used when a setting changes)."""
@@ -332,6 +392,7 @@ class App:
 
     def clear(self):
         self._last_dets = []
+        self.changes.reset()
         self.overlay.call(self.overlay.clear)
 
     # -- setup -------------------------------------------------------------------------
@@ -423,7 +484,7 @@ class App:
                     if was_open:
                         self.clear()
                         was_open = False
-                    time.sleep(0.2)
+                    time.sleep(0.1)
             except Exception:
                 log.exception("loop error")
                 time.sleep(1)
@@ -442,6 +503,7 @@ class App:
         self.cfg.save()
         self.scanner.threshold = self.cfg.threshold
         self.scanner.skip = set() if self.cfg.show_all_prices else set(self.scanner.strict)
+        self._last_full = 0.0  # next look scans everything with the new settings
         self.redraw()
 
     def debug_shot(self):
