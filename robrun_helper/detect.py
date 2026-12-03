@@ -24,6 +24,67 @@ DARK_MARGIN = 0.10  # same for the dark-cell version (it scores real items highe
 DARK_CELL = 40  # grey level of an empty inventory cell, roughly (the game's cells are dark)  # how much lower than the threshold a half-resolution hit may score to be looked at
 
 
+GRID_DESC_PX = 10    # quick look: each icon cell boiled down to 10x10 grey pixels
+GRID_MARGIN = 0.2    # a quick-look score this much under the threshold still gets a close look
+GRID_TOP = 3         # items given a close look per inventory spot
+
+
+def grid_lines(bgr: np.ndarray, cell_px: float) -> tuple[list[float], list[float]] | None:
+    """x positions of the inventory's vertical grid lines and y positions of its horizontal ones.
+
+    Items always sit between grid lines, so only those spots need checking. Works with several
+    grids on screen (bag + storage side by side): every line of every grid is listed.
+    None when no regular grid is visible."""
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    q = 0.5 if cell_px >= 60 else 1.0  # big cells: half size is precise enough and 4x cheaper
+    if q < 1:
+        g = cv2.resize(g, None, fx=q, fy=q, interpolation=cv2.INTER_AREA)
+    lines = _grid_lines(g.astype(np.float32), cell_px * q)
+    if lines is None:
+        return None
+    return [(v + 0.5) / q - 0.5 for v in lines[0]], [(v + 0.5) / q - 0.5 for v in lines[1]]
+
+
+def _grid_lines(g: np.ndarray, cell_px: float):
+    out = []
+    for axis in (0, 1):  # 0: vertical lines (x), 1: horizontal lines (y)
+        grad = np.abs(cv2.Sobel(g, cv2.CV_32F, 1 - axis, axis, ksize=3))
+        edges = (grad > np.percentile(grad, 90)).astype(np.uint8)
+        L = max(9, int(0.6 * cell_px))
+        kernel = np.ones((L, 1), np.uint8) if axis == 0 else np.ones((1, L), np.uint8)
+        prof = cv2.morphologyEx(edges, cv2.MORPH_OPEN, kernel).sum(axis).astype(np.float32)
+        prof = np.convolve(prof, np.ones(3, np.float32) / 3, "same")
+        if prof.max() <= 0:
+            return None
+        k = max(3, int(cell_px * 0.3)) | 1
+        peak = (prof >= cv2.dilate(prof.reshape(1, -1), np.ones((1, k), np.uint8)).ravel()) & (prof >= 0.25 * prof.max())
+        pos = []
+        for p in np.nonzero(peak)[0]:  # a line has two edges: one position per line
+            if pos and p - pos[-1][-1] <= 0.15 * cell_px:
+                pos[-1].append(p)
+            else:
+                pos.append([p])
+        pos = np.array([sum(p) / len(p) for p in pos], np.float32)
+        # keep lines that have a neighbour one cell away: the grid, not a lone panel edge
+        keep = [p for p in pos if np.any(np.abs(np.abs(pos - p) - cell_px) <= 0.06 * cell_px)]
+        if len(keep) < 2:
+            return None
+        out.append(sorted(float(v) for v in keep))
+    return out[0], out[1]
+
+
+def _centres(lines: list[float], n: int, cell_px: float) -> list[float]:
+    """Centres of spans of n cells between two grid lines."""
+    out = []
+    for i, a in enumerate(lines):
+        for b in lines[i + 1:]:
+            if abs((b - a) - n * cell_px) <= 0.06 * n * cell_px:
+                c = (a + b) / 2
+                if all(abs(c - o) > 0.15 * cell_px for o in out):
+                    out.append(c)
+    return out
+
+
 @dataclass
 class Detection:
     slug: str
@@ -124,34 +185,36 @@ class Scanner:
 
     def _prepared(self, scale: float, f: float):
         key = (round(scale, 4), round(f, 4))
-        if key not in self._cache:
-            prepared = []
-            for t in self.templates:
-                variants = []  # same icon at slightly different sizes: absorbs small scale errors
-                for rel in SCALE_STEPS:
-                    full_bgr, full_mask = _resize(t, scale * rel)
-                    small_bgr, small_mask = _resize(t, scale * rel * f)
-                    variants.append((cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY), small_mask, full_bgr, full_mask))
-                gray, small_mask = variants[len(SCALE_STEPS) // 2][:2]
-                if small_mask.sum() < 12:
-                    continue
-                cg = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-                cm = (cv2.resize(small_mask * 255, (cg.shape[1], cg.shape[0]), interpolation=cv2.INTER_AREA) > 128).astype(np.uint8)
-                if min(cg.shape) >= 8 and cm.sum() >= 12:
-                    # unmasked matching is several times faster; transparent pixels get the icon's
-                    # average grey so they don't pull the score either way
-                    fill = cg.copy()
-                    fill[cm == 0] = int(cg[cm > 0].mean())
-                    # second version over a dark cell: light items stand out from the dark
-                    # inventory, which the grey fill above hides (they were missed)
-                    dark = cg.copy()
-                    dark[cm == 0] = DARK_CELL
-                    coarse = (fill, cm, dark if abs(int(cg[cm > 0].mean()) - DARK_CELL) > 40 else None)
-                else:
-                    coarse = None
-                prepared.append((t, variants, coarse))
-            self._cache = {key: prepared}  # keep only the current scale
-        return self._cache[key]
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        prepared = []
+        for t in self.templates:
+            variants = []  # same icon at slightly different sizes: absorbs small scale errors
+            for rel in SCALE_STEPS:
+                full_bgr, full_mask = _resize(t, scale * rel)
+                small_bgr, small_mask = _resize(t, scale * rel * f)
+                variants.append((cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY), small_mask, full_bgr, full_mask))
+            gray, small_mask = variants[len(SCALE_STEPS) // 2][:2]
+            if small_mask.sum() < 12:
+                continue
+            cg = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+            cm = (cv2.resize(small_mask * 255, (cg.shape[1], cg.shape[0]), interpolation=cv2.INTER_AREA) > 128).astype(np.uint8)
+            if min(cg.shape) >= 8 and cm.sum() >= 12:
+                # unmasked matching is several times faster; transparent pixels get the icon's
+                # average grey so they don't pull the score either way
+                fill = cg.copy()
+                fill[cm == 0] = int(cg[cm > 0].mean())
+                # second version over a dark cell: light items stand out from the dark
+                # inventory, which the grey fill above hides (they were missed)
+                dark = cg.copy()
+                dark[cm == 0] = DARK_CELL
+                coarse = (fill, cm, dark if abs(int(cg[cm > 0].mean()) - DARK_CELL) > 40 else None)
+            else:
+                coarse = None
+            prepared.append((t, variants, coarse))
+        self._cache = {key: prepared}  # keep only the current scale
+        return prepared
 
     @staticmethod
     def _peaks(res, th, tw, threshold, limit):
@@ -188,8 +251,16 @@ class Scanner:
         else:
             res = cv2.matchTemplate(small_gray, tg, cv2.TM_CCOEFF_NORMED, mask=variants[len(variants) // 2][1])
             seeds = [(x, y) for x, y, _ in self._peaks(res, th, tw, threshold - 0.1, MAX_PER_TEMPLATE * 2)]
+        return self._refine(item, seeds, small_gray, full_bgr, f, threshold, verify)
+
+    def _refine(self, item, seeds, small_gray, full_bgr, f, threshold, verify=True, m=6):
+        """Checks each candidate position (top-left of the icon in work pixels) closely."""
+        t, variants, coarse = item
+        if t.slug in self.strict:
+            threshold = max(threshold, self.strict_threshold)
+        tg = variants[len(variants) // 2][0]
+        th, tw = tg.shape
         out = []
-        m = 6
         mid = len(variants) // 2
         for sx, sy in seeds:
             # ...then refine each candidate locally. Promising ones are also tried at
@@ -229,25 +300,130 @@ class Scanner:
     def scale_of(self, f: float, i: int) -> float:
         return self._current_scale * SCALE_STEPS[i]
 
-    def _scan_at(self, bgr: np.ndarray, scale: float, threshold: float, verify=True) -> list[Detection]:
+    def _scan_at(self, bgr: np.ndarray, scale: float, threshold: float, verify=True, skip=None) -> list[Detection]:
+        skip = self.skip if skip is None else skip
         self._current_scale = scale
         f = self._work_factor(scale)
         small = cv2.resize(bgr, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else bgr
         small_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         coarse_gray = cv2.resize(small_gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-        prepared = [it for it in self._prepared(scale, f) if it[0].slug not in self.skip]
-        with ThreadPoolExecutor(self.workers) as ex:
-            results = ex.map(lambda it: self._match_one(it, small_gray, coarse_gray, bgr, f, threshold, verify), prepared)
+        prepared = [it for it in self._prepared(scale, f) if it[0].slug not in skip]
+        results = self._executor().map(lambda it: self._match_one(it, small_gray, coarse_gray, bgr, f, threshold, verify),
+                                       prepared)
         dets = [d for r in results for d in r]
         if verify:
-            self._settle_conflicts(dets, bgr)
+            self._settle_conflicts(dets, bgr, skip)
         if self.veto is not None:  # corrections: "this look is not that item" (before overlaps are settled)
+            dets = [d for d in dets if not self.veto(d, bgr)]
+        return nms(dets)
+
+    def _grid_prepared(self, scale: float, cell_px: float, templates):
+        """Per item size: every icon as a tiny weighted picture, stacked for one matrix product."""
+        key = (round(scale, 4), round(cell_px, 1), id(templates))
+        cached = getattr(self, "_grid", None)
+        if cached is None or cached[0] != key:
+            P = GRID_DESC_PX
+            r = P * CELL_TO_ICON / cell_px
+            classes: dict[tuple[int, int], list] = {}
+            for idx, t in enumerate(templates):
+                w, h = t.cells
+                bw, bh = w * P, h * P
+                bgr, _ = _resize(t, scale * r)
+                gr = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                a = cv2.resize(t.alpha, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+                canvas, wts = np.zeros((bh, bw), np.float32), np.zeros((bh, bw), np.float32)
+                y0, x0 = (bh - gr.shape[0]) // 2, (bw - gr.shape[1]) // 2
+                sy, sx = max(0, -y0), max(0, -x0)
+                y0, x0 = max(0, y0), max(0, x0)
+                hh, ww = min(bh - y0, gr.shape[0] - sy), min(bw - x0, gr.shape[1] - sx)
+                canvas[y0:y0 + hh, x0:x0 + ww] = gr[sy:sy + hh, sx:sx + ww]
+                wts[y0:y0 + hh, x0:x0 + ww] = a[sy:sy + hh, sx:sx + ww]
+                if wts.sum() < 4:
+                    continue
+                classes.setdefault((w, h), []).append((idx, canvas.ravel(), wts.ravel()))
+            prepared = {}
+            for (w, h), lst in classes.items():
+                T = np.stack([c for _, c, _ in lst])
+                M = np.stack([m for *_, m in lst])
+                msum = M.sum(1)
+                tm = (T * M).sum(1) / msum
+                Tt = (T - tm[:, None]) * M
+                tn = np.sqrt(((T - tm[:, None]) ** 2 * M).sum(1)) + 1e-6
+                prepared[(w, h)] = (np.array([i for i, *_ in lst]), Tt.T.copy(), M.T.copy(), msum, tn)
+            cached = self._grid = (key, prepared, r)
+        return cached[1], cached[2]
+
+    def _executor(self) -> ThreadPoolExecutor:
+        """One pool for the whole run (making threads for every scan cost a few ms each time)."""
+        if getattr(self, "_pool", None) is None:
+            self._pool = ThreadPoolExecutor(self.workers, thread_name_prefix="scan")
+        return self._pool
+
+    def _scan_grid(self, bgr: np.ndarray, scale: float, threshold: float, cell_px: float, lines,
+                   skip=None) -> list[Detection]:
+        """Fast scan: a quick look at every grid spot for all items at once (one matrix product),
+        then the usual close look only for the few items that could be there."""
+        self._current_scale = scale
+        f = self._work_factor(scale)
+        small = cv2.resize(bgr, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else bgr
+        small_gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        skip = self.skip if skip is None else skip
+        templates = self.templates  # the F6 corrections may swap the list: keep this scan's one
+        prepared = self._prepared(scale, f)
+        by_idx = {id(it[0]): it for it in prepared}
+        classes, r = self._grid_prepared(scale, cell_px, templates)
+        g = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), None, fx=r, fy=r,
+                       interpolation=cv2.INTER_AREA).astype(np.float32)
+        P = GRID_DESC_PX
+        xl, yl = lines
+        seeds: dict[int, list] = {}
+        for (w, h), (idx, Tt, M, msum, tn) in classes.items():
+            bw, bh = w * P, h * P
+            spots, wins = [], []
+            for cy in _centres(yl, h, cell_px):
+                for cx in _centres(xl, w, cell_px):
+                    X, Y = round(cx * r - bw / 2), round(cy * r - bh / 2)
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            if 0 <= X + dx and X + dx + bw <= g.shape[1] and 0 <= Y + dy and Y + dy + bh <= g.shape[0]:
+                                wins.append(g[Y + dy:Y + dy + bh, X + dx:X + dx + bw].ravel())
+                                spots.append((cx, cy))
+            if not wins:
+                continue
+            W = np.stack(wins)
+            A, C, B = W @ Tt, W @ M, (W * W) @ M
+            ncc = A / (np.sqrt(np.maximum(B - C * C / msum, 1e-3)) * tn)
+            off = np.array([templates[i].slug in skip for i in idx])
+            ncc[:, off] = -1
+            # best shift per spot
+            best: dict[tuple, np.ndarray] = {}
+            for row, spot in zip(ncc, spots):
+                prev = best.get(spot)
+                best[spot] = row if prev is None else np.maximum(prev, row)
+            for (cx, cy), row in best.items():
+                for j in np.argsort(row)[-GRID_TOP:]:
+                    if row[j] >= threshold - GRID_MARGIN:
+                        seeds.setdefault(int(idx[j]), []).append((cx, cy))
+        jobs = []
+        for i, centres in seeds.items():
+            item = by_idx.get(id(templates[i]))
+            if item is None:
+                continue
+            tg = item[1][len(item[1]) // 2][0]
+            th, tw = tg.shape
+            jobs.append((item, [(round(cx * f - tw / 2), round(cy * f - th / 2)) for cx, cy in centres]))
+        m = max(6, round(0.1 * cell_px * f))
+        results = self._executor().map(lambda j: self._refine(j[0], j[1], small_gray, bgr, f, threshold, True, m), jobs)
+        dets = [d for r in results for d in r]
+        self._settle_conflicts(dets, bgr, skip)
+        if self.veto is not None:
             dets = [d for d in dets if not self.veto(d, bgr)]
         return nms(dets)
 
     def _families(self) -> dict[str, list[str]]:
         """Items that look alike in grey (same drawing, other colour), computed once."""
-        if self._family is None:
+        fam = self._family
+        if fam is None:
             vecs, slugs = [], []
             base = [t for t in self.templates if not t.learned]
             for t in base:
@@ -259,11 +435,11 @@ class Scanner:
                 slugs.append(t.slug)
             sim = np.array(vecs) @ np.array(vecs).T if vecs else np.zeros((0, 0))
             cells = [t.cells for t in base]
-            self._family = {s: [slugs[j] for j in np.nonzero(sim[i] > 0.9)[0] if j != i and cells[j] == cells[i]]
-                            for i, s in enumerate(slugs)}
-        return self._family
+            fam = self._family = {s: [slugs[j] for j in np.nonzero(sim[i] > 0.9)[0] if j != i and cells[j] == cells[i]]
+                                         for i, s in enumerate(slugs)}
+        return fam
 
-    def _settle_conflicts(self, dets: list[Detection], bgr: np.ndarray):
+    def _settle_conflicts(self, dets: list[Detection], bgr: np.ndarray, skip=None):
         """Look-alike items (the 14 safe keys...) are told apart again at full resolution,
         where small differences show. Only done on those few spots, so it stays fast."""
         fam = self._families()
@@ -273,7 +449,7 @@ class Scanner:
             if d.learned:
                 continue  # taught on this very screen: trusted as is
             rivals = {e.slug for e in dets if e is not d and iou(d, e) > 0.3}
-            cands = (({d.slug} | rivals | set(fam.get(d.slug, ()))) - self.skip) & by_slug.keys()
+            cands = (({d.slug} | rivals | set(fam.get(d.slug, ()))) - (self.skip if skip is None else skip)) & by_slug.keys()
             if len(cands) < 2:
                 continue
             if gray is None:
@@ -302,10 +478,19 @@ class Scanner:
             d.score, d.slug, d.x, d.y, d.w, d.h, d.scale = (g + c) / 2, slug, X, Y, w, h, sc
 
     # -- public --------------------------------------------------------
-    def scan(self, bgr: np.ndarray, offset: tuple[int, int] = (0, 0)) -> list[Detection]:
+    def scan(self, bgr: np.ndarray, offset: tuple[int, int] = (0, 0), cell_px: float | None = None,
+             lines=None, skip=None) -> list[Detection]:
+        """Finds the items. With the cell size, only grid spots are checked (much faster);
+        without a grid on screen (or cell size), everything is searched."""
         if not self.scale:
             raise RuntimeError("Scanner is not calibrated yet")
-        dets = self._scan_at(bgr, self.scale, self.threshold)
+        skip = self.skip | set(skip or ())
+        if cell_px and lines is None:
+            lines = grid_lines(bgr, cell_px)
+        if cell_px and lines:
+            dets = self._scan_grid(bgr, self.scale, self.threshold, cell_px, lines, skip)
+        else:
+            dets = self._scan_at(bgr, self.scale, self.threshold, skip=skip)
         for d in dets:
             d.x += offset[0]
             d.y += offset[1]

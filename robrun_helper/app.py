@@ -302,7 +302,11 @@ class App:
         self.cfg, self.data, self.scanner, self.calib_scanner = cfg, data, scanner, calib_scanner
         self.sct_factory = getattr(mss, "MSS", None) or mss.mss
         with self.sct_factory() as s:
-            self.monitor = s.monitors[cfg.monitor]
+            mons = s.monitors
+        if not 1 <= cfg.monitor < len(mons):  # that screen was unplugged: use the main one
+            log.warning("monitor %s not found (%d screens): using monitor 1", cfg.monitor, len(mons) - 1)
+            cfg.monitor = 1
+        self.monitor = mons[cfg.monitor]
         from .overlay import Overlay
         ui = cfg.ui_scale or (1.15 * self.monitor["height"] / 1440)
         self.overlay = Overlay(self.monitor, ui, (cfg.panel_x, cfg.panel_y))
@@ -383,7 +387,8 @@ class App:
         mon = rect or self.scan_rect()
         with self.sct_factory() as s:
             shot = np.asarray(s.grab(mon))[:, :, :3]  # BGRA -> BGR
-        return np.ascontiguousarray(shot), (mon["left"], mon["top"])
+        # positions are relative to the monitor the overlay covers (it may not start at 0,0)
+        return np.ascontiguousarray(shot), (mon["left"] - self.monitor["left"], mon["top"] - self.monitor["top"])
 
     def _grab_full(self):
         full, _ = self.grab(dict(self.monitor))
@@ -431,29 +436,38 @@ class App:
         finally:
             self.busy.release()
 
-    def _detect(self, img, off, skip: set[str] | None = None) -> list[Detection]:
-        saved = self.scanner.skip
-        if skip is not None:
-            self.scanner.skip = saved | skip
-        try:
-            dets = self.scanner.scan(img, off)
-        finally:
-            self.scanner.skip = saved
+    EXHAUSTIVE_EVERY = 30.0  # seconds: a full search off the grid too (items outside the grid, odd panels)
+
+    def _detect(self, img, off, skip: set[str] | None = None, lines=None) -> list[Detection]:
+        # extra items to leave out for this look only (the shared setting is never touched here,
+        # so a change made in the menu during a scan isn't undone)
+        if lines is False:  # exhaustive search
+            dets = self.scanner.scan(img, off, skip=skip)
+        else:
+            dets = self.scanner.scan(img, off, cell_px=self.cfg.cell_px, lines=lines, skip=skip)
         if self.cfg.read_stacks:
             attach_counts(dets, img, off, self.data, self.cfg.cell_px)
         return dets
 
     def _full_scan(self, img, off) -> list[Detection]:
-        self._last_full = time.monotonic()
+        from .detect import grid_lines
+        now = time.monotonic()
+        self._last_full = now
         self._check_grid(img)
+        if now - getattr(self, "_last_exhaustive", 0.0) > self.EXHAUSTIVE_EVERY:
+            self._last_exhaustive = now
+            lines = False
+        else:
+            lines = grid_lines(img, self.cfg.cell_px) or False  # no grid found: search everywhere
+        self._lines = (lines, img.shape[:2]) if lines else None
         prices = set(self.scanner.strict) - self.scanner.skip
         if not prices:
-            return self._detect(img, off)
+            return self._detect(img, off, lines=lines)
         # what matters most is on screen in a fraction of the time, prices follow
-        first = self._detect(img, off, skip=prices)
+        first = self._detect(img, off, skip=prices, lines=lines)
         self._last_dets = first
         self.redraw()
-        rest = self._detect(img, off, skip=set(self.scanner.templates_slugs) - prices)
+        rest = self._detect(img, off, skip=set(self.scanner.templates_slugs) - prices, lines=lines)
         return nms(first + rest)
 
     def _partial_scan(self, img, off, regions) -> list[Detection]:
@@ -470,10 +484,17 @@ class App:
             else:
                 keep.append(d)
         found = []
+        known = getattr(self, "_lines", None)
         for x, y, w, h in regions:
             sub = np.ascontiguousarray(img[y:y + h, x:x + w])
-            if sub.size:
-                found += self._detect(sub, (off[0] + x, off[1] + y))
+            if not sub.size:
+                continue
+            lines = False
+            if known and known[1] == img.shape[:2]:  # grid lines of the last full look, moved into this area
+                xl = [v - x for v in known[0][0] if -1 <= v - x <= w + 1]
+                yl = [v - y for v in known[0][1] if -1 <= v - y <= h + 1]
+                lines = (xl, yl) if len(xl) >= 2 and len(yl) >= 2 else False
+            found += self._detect(sub, (off[0] + x, off[1] + y), lines=lines)
         return nms(keep + found)
 
     def redraw(self):
@@ -496,7 +517,7 @@ class App:
             self._grid_off += 1
         else:
             self._grid_off = 0
-        if self._grid_off >= 2:
+        if self._grid_off >= 3:  # 15 s in a row: not just another panel opened for a moment
             self._grid_off = 0
             log.info("grid is now %.1f px (was %.1f): setting up again", cell, self.cfg.cell_px)
             full, img2 = self._grab_full()
@@ -795,7 +816,7 @@ class App:
         try:
             img, off = self.grab()
             cx, cy = self.cursor_pos()
-            mx, my = cx + self.monitor["left"], cy + self.monitor["top"]
+            mx, my = cx, cy  # both relative to the monitor
             hit = None
             for d in self._last_dets:
                 it = self.data.items.get(d.slug)
@@ -814,7 +835,13 @@ class App:
         from .learn_ui import ask_item, label
         it = self.data.items.get(hit.slug) if hit else None
         current = label(it, it.is_key) if it else None
-        self.overlay.call(lambda: ask_item(self.overlay.root, self, current, lambda slug, no: self.apply_correction(ctx, slug, no)))
+        def done(slug, no):  # saved away from the window's thread, never during a scan
+            threading.Thread(target=self._locked, args=(self.apply_correction, ctx, slug, no), daemon=True).start()
+        self.overlay.call(lambda: ask_item(self.overlay.root, self, current, done))
+
+    def _locked(self, fn, *args):
+        with self.busy:
+            fn(*args)
 
     def apply_correction(self, ctx, slug: str | None, reject: bool):
         """slug: what the item really is (None = nothing to add). reject: the box shown was wrong."""
@@ -850,6 +877,9 @@ class App:
         self.refresh_settings()
 
     def forget_corrections(self):
+        threading.Thread(target=self._locked, args=(self._forget_corrections,), daemon=True).start()
+
+    def _forget_corrections(self):
         self.learned.clear()
         self.scanner.set_learned([])
         self._last_full = 0.0
@@ -860,12 +890,15 @@ class App:
     def _refresh_loop(self):
         """Prices change with game updates: fetched again every few hours while running."""
         from .data import CACHE_MAX_AGE, load_data
+        wait = CACHE_MAX_AGE if self.data.source.startswith("MetaForge") else 900
         while True:
-            time.sleep(CACHE_MAX_AGE)
+            time.sleep(wait)
+            wait = 900  # after a failed update, try again in 15 min rather than 6 h
             try:
                 items, cols, src, warnings = load_data(log=log.info, force=True)
                 data = GameData(items, cols, src, warnings)
                 if src.startswith("MetaForge"):
+                    wait = CACHE_MAX_AGE
                     self.data = data  # one assignment: scans in progress keep the old data
                     log.info("data refreshed: %d items", len(data.items))
                     self.redraw()
@@ -880,6 +913,8 @@ class App:
         img, _ = self.grab(dict(self.monitor))
         p = app_dir() / f"screenshot-{time.strftime('%Y%m%d-%H%M%S')}.png"
         cv2.imwrite(str(p), img)
+        for old in sorted(app_dir().glob("screenshot-*.png"))[:-20]:  # keep the last 20 (5 MB each)
+            old.unlink(missing_ok=True)
         self.toast(f"Capture enregistrée : {p}", "#e8e6e3", 4000)
 
     def open_settings(self):
