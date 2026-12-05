@@ -129,7 +129,6 @@ class SettingsWindow:
         self.status_var.set(self.app.state_text())
         if getattr(self, "forget_btn", None) is not None:
             self.forget_btn.configure(text=self._forget_text())
-        self.select(getattr(self, "_page", "settings"))
 
     # -- building -------------------------------------------------------------
     def _build(self):
@@ -159,22 +158,6 @@ class SettingsWindow:
         self.status_var = tk.StringVar()
         tk.Label(titles, textvariable=self.status_var, font=f["small"], fg=MUTED, bg=BG).pack(anchor="w")
         tk.Label(head, text=f"v{__version__}", font=f["small"], fg=MUTED, bg=BG).pack(side="right", anchor="n")
-
-        # tabs
-        tabs = tk.Frame(outer, bg=BG)
-        tabs.pack(fill="x", pady=(14, 0))
-        body = tk.Frame(outer, bg=BG)
-        body.pack(fill="both", expand=True)
-        self.pages = {"settings": tk.Frame(body, bg=BG), "raids": tk.Frame(body, bg=BG)}
-        self.tab_buttons = {}
-        for key, label in (("settings", "Réglages"), ("raids", "Raids")):
-            b = tk.Label(tabs, text=label, font=f["body_b"], padx=16, pady=5, cursor="hand2",
-                         highlightthickness=1)
-            b.pack(side="left", padx=(0, 6))
-            b.bind("<Button-1>", lambda e, key=key: self.select(key))
-            self.tab_buttons[key] = b
-        outer_main = outer
-        outer = self.pages["settings"]
 
         # collections
         card = self._card(outer, "COLLECTIONS À ENCADRER")
@@ -207,19 +190,13 @@ class SettingsWindow:
         grid = tk.Frame(card, bg=CARD)
         grid.pack(fill="x", padx=(36, 14), pady=(8, 8))
         rows = [(hk.get("settings", "F1"), "Réglages"), (hk["auto"], "Pause / reprise"), (hk["scan"], "Scan immédiat"),
-                (hk.get("raid", "F2"), "Marquer une base (carte)"), (hk.get("teach", "F6"), "Corriger l'objet sous la souris"),
-                (hk["clear"], "Effacer"),
+                (hk.get("teach", "F6"), "Corriger l'objet sous la souris"), (hk["clear"], "Effacer"),
                 (hk["calibrate"], "Recalibrer"), (hk["quit"], "Quitter")]
         for i, (key, label) in enumerate(rows):
             cell = tk.Frame(grid, bg=CARD)
             cell.grid(row=i // 2, column=i % 2, sticky="w", pady=3, padx=(0, 18))
             tk.Label(cell, text=key.upper(), font=f["mono"], fg=TEXT, bg=OFF, padx=6, pady=1).pack(side="left")
             tk.Label(cell, text=label, font=f["small"], fg=MUTED, bg=CARD, padx=8).pack(side="left")
-
-        from .raids_tab import RaidsTab
-        self.raids_tab = RaidsTab(self.pages["raids"], self.app, f)
-        outer = outer_main
-        self.select(getattr(self, "_page", "settings"))
 
         # buttons
         bar = tk.Frame(outer, bg=BG)
@@ -243,27 +220,6 @@ class SettingsWindow:
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
         win.geometry(f"+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 40)}")
-
-    def select(self, key: str):
-        """Shows one tab (Réglages / Raids)."""
-        self._page = key
-        if self.win is None or not self.win.winfo_exists():
-            return
-        for k, page in self.pages.items():
-            page.pack_forget()
-        self.pages[key].pack(fill="both", expand=True)
-        n = len(self.app.raids.raids)
-        self.tab_buttons["raids"].configure(text=f"Raids  {n}" if n else "Raids")
-        for k, b in self.tab_buttons.items():
-            on = k == key
-            b.configure(bg=ACCENT if on else CARD, fg="#141517" if on else TEXT,
-                        highlightbackground=ACCENT if on else LINE)
-        if key == "raids":
-            self.raids_tab.refresh()
-
-    def show_raids(self):
-        self.show()
-        self.select("raids")
 
     def _card(self, parent, title: str) -> tk.Frame:
         tk.Label(parent, text=title, font=self.fonts["h"], fg=MUTED, bg=BG).pack(anchor="w", pady=(16, 6))

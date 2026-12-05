@@ -81,7 +81,7 @@ class Config:
     panel_y: int = 330
     hotkeys: dict = field(default_factory=lambda: {
         "scan": "F8", "auto": "F9", "clear": "F10", "calibrate": "F7", "debug": "ctrl+F6", "quit": "ctrl+F12",
-        "settings": "F1", "raid": "F2", "teach": "F6"})
+        "settings": "F1", "teach": "F6"})
 
     @classmethod
     def path(cls) -> Path:
@@ -318,8 +318,6 @@ class App:
         self._icons: dict = {}
         self._last_dets: list[Detection] = []
         self.changes = ChangeTracker()
-        from .raids import RaidBook
-        self.raids = RaidBook(app_dir() / "raids")
         from .learn import Corrections
         self.learned = Corrections(app_dir() / "learned")
         self.scanner.set_learned(self.learned.templates(set(data.items)))
@@ -328,8 +326,6 @@ class App:
         self._started = time.monotonic()
         self._setup_hint_shown = False
         self._inv_open = False
-        self._snaps: dict[str, tuple[float, float, float]] = {}  # raid id -> offset to its house icon
-        self._map_force = False
         self._last_full = 0.0
         self._last_img = None
         size = [self.monitor["width"], self.monitor["height"]]
@@ -624,10 +620,7 @@ class App:
                 log.exception("loop error")
                 time.sleep(1)
 
-    # -- raided bases on the map --------------------------------------------------------
-    MAP_FPS = 12
-    MAP_IDLE_FPS = 2  # while no marked map is on screen
-
+    # -- mouse -------------------------------------------------------------------------
     def cursor_pos(self) -> tuple[int, int]:
         """Mouse position relative to the monitor (screen centre where unavailable)."""
         if sys.platform == "win32":
@@ -637,172 +630,6 @@ class App:
             if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
                 return pt.x - self.monitor["left"], pt.y - self.monitor["top"]
         return self.monitor["width"] // 2, self.monitor["height"] // 2
-
-    def mark_raid(self):
-        """F2: marks the base under the mouse as raided, or removes the mark that's there."""
-        from .raids import HOUSE_R, find_houses, to_work
-        try:
-            full, _ = self.grab(dict(self.monitor))
-            gray, f = to_work(full)
-            x, y = self.cursor_pos()
-            radius = HOUSE_R * full.shape[0]
-            houses = find_houses(full, x, y, radius)
-            if houses and houses[0].own:
-                self.toast("C'est ta propre base, elle ne se marque pas", "#e8e6e3", 2500)
-                return
-            layout = None
-            if houses:  # in-match map: the mark sits on the house icon, and remembers this match's houses
-                x, y = houses[0].x, houses[0].y
-                layout = [(h.x * f, h.y * f) for h in self._all_houses(full) if not h.own]
-            what, r = self.raids.toggle_at(gray, x * f, y * f, near_px=34 * f * self.overlay.ui_scale,
-                                           houses=layout, tol=radius * f)
-        except Exception:
-            log.exception("marking a raid failed")
-            self.toast("Impossible de marquer cette base. Détails dans helper.log.", "#f87171", 4000)
-            return
-        if what == "added":
-            self.toast(f"{r.name} marquée comme raidée · F1 › Raids pour ajouter une note", "#f87171", 2500)
-        else:
-            self.toast(f"Marque retirée : {r.name}", "#e8e6e3", 2000)
-        self.raids_changed()
-
-    def raids_changed(self):
-        self._map_force = True
-        if self.settings is not None:
-            self.overlay.call(lambda: self.settings.select(getattr(self.settings, "_page", "settings")))
-
-    @staticmethod
-    def _all_houses(full):
-        from .raids import find_houses
-        h, w = full.shape[:2]
-        return find_houses(full, w / 2, h / 2, float(np.hypot(w, h)))
-
-    def _snap(self, houses: list, radius: float, near: list) -> list:
-        """Moves each mark onto the house icon really on screen near it.
-
-        Houses shift a little with the zoom, so nothing is trusted as fixed: every frame each
-        mark takes the free house closest to where the map says it should be. The last offset
-        is kept briefly so a missed frame doesn't make it jump."""
-        now = time.monotonic()
-        taken, out = set(), []
-        for sx, sy, r in near:
-            best = None
-            for i, h in enumerate(houses):
-                d = float(np.hypot(h.x - sx, h.y - sy))
-                if not h.own and i not in taken and d <= radius and (best is None or d < best[0]):
-                    best = (d, i, h)
-            if best is not None:
-                taken.add(best[1])
-                self._snaps[r.id] = (best[2].x - sx, best[2].y - sy, now)
-            off = self._snaps.get(r.id)
-            if off and now - off[2] < 1.0:
-                sx, sy = sx + off[0], sy + off[1]
-            out.append((sx, sy, r))
-        return out
-
-    def _map_marks(self, view_id: str, to_screen: np.ndarray, f: float, full=None):
-        from .raids import FAR, HOUSE_R, age_color, age_text, group_far, map_scale, same_match
-        from .render import MapMark, MapPanel
-        book = self.raids
-        delay = book.delay_min
-        marks, rows = [], []
-        near, far = [], []
-        zoom_now = map_scale(to_screen)
-        houses, radius = [], 0.0
-        if full is not None and any(r.houses and r.view == view_id for r in book.raids):
-            houses = self._all_houses(full)  # in-match map: which houses are on screen right now
-            radius = HOUSE_R * full.shape[0]
-            work = [(h.x * f, h.y * f) for h in houses if not h.own]
-            size = (round(full.shape[1] * f), round(full.shape[0] * f))
-        here = []
-        for r in book.sorted_raids():
-            m = r.minutes()
-            c = age_color(m, delay)
-            rows.append((r.name, age_text(m, delay, short=True), c, m >= delay))
-            if r.view != view_id:
-                continue
-            if r.houses and not (houses and same_match(r, to_screen, work, radius * f, size)):
-                continue  # a mark from another match: its houses aren't here
-            here.append(rows[-1])
-            sx, sy = to_screen @ (r.x, r.y, 1)
-            (far if zoom_now < FAR * r.zoom else near).append((sx / f, sy / f, r))
-        if houses:
-            near = self._snap(houses, radius, near)
-        for sx, sy, r in near:  # zoomed in (numbered view): exactly which base
-            m = r.minutes()
-            marks.append(MapMark(round(sx), round(sy), age_color(m, delay), min(1.0, m / delay), r.name,
-                                 age_text(m, delay)))
-        u = self.overlay.ui_scale
-        for g in group_far(far, radius=150 * u):  # zoomed out: only that you raided this area
-            r = g[0][2]                          # most recent raid of the area
-            m = r.minutes()
-            cx = sum(p[0] for p in g) / len(g)
-            cy = sum(p[1] for p in g) / len(g)
-            title = "Raidé ici" if len(g) == 1 else f"{len(g)} bases raidées"
-            marks.append(MapMark(round(cx), round(cy), age_color(m, delay), min(1.0, m / delay), title,
-                                 age_text(m, delay), count=len(g)))
-        n = len(book.raids)
-        from .raids import delay_text
-        if houses:  # in-match map: only this match's bases, other matches don't matter here
-            k = len(here)
-            panel = MapPanel("CETTE PARTIE", f"{k} base{'s' if k > 1 else ''} raidée{'s' if k > 1 else ''}"
-                             f" · {n} au total", here)
-        else:
-            panel = MapPanel("BASES RAIDÉES", f"{n} base{'s' if n > 1 else ''} · délai {delay_text(delay)}", rows)
-        return marks, panel
-
-    def _map_loop(self):
-        """While a map you marked on is on screen, keeps the marks on it (follows pan and zoom)."""
-        from .raids import to_work
-        import cv2
-        smooth = None
-        last_tiny = last_state = None
-        last_draw = 0.0
-        visible_until = 0.0
-        hk = self.cfg.hotkeys
-        hint = f"{hk.get('raid', 'F2')}  marquer / démarquer la base sous la souris   ·   {hk.get('settings', 'F1')}  onglet Raids"
-        while True:
-            t0 = time.monotonic()
-            try:
-                book = self.raids
-                if not (self.auto and book.show_on_map and book.views) or self._inv_open:
-                    if smooth is not None:
-                        self.overlay.call(self.overlay.clear_map)
-                        smooth = None
-                    time.sleep(0.25)
-                    continue
-                full, _ = self.grab(dict(self.monitor))
-                gray, f = to_work(full)
-                now = time.monotonic()
-                tiny = cv2.resize(gray, (320, 180), interpolation=cv2.INTER_AREA)
-                state = (book.delay_min, tuple((r.id, r.name, r.t) for r in book.raids))
-                if smooth is not None and last_tiny is not None and not self._map_force and state == last_state \
-                        and now - last_draw < 2.0 and int((cv2.absdiff(tiny, last_tiny) > 16).sum()) <= 2:
-                    visible_until = now + 0.4  # map hasn't moved: the marks are already right
-                    time.sleep(max(0.0, 1 / self.MAP_FPS - (time.monotonic() - t0)))
-                    continue
-                found = book.locate(gray)
-                last_tiny, last_state = (tiny if found else None), state  # "still" only counts from a frame where the map was seen
-                if found:
-                    vid, M, _ = found
-                    # steady marks: ignore sub-pixel jitter, follow real moves at once
-                    if smooth is not None and smooth[0] == vid and np.abs(smooth[1] - M).max() < 0.75 \
-                            and not self._map_force:
-                        M = smooth[1]
-                    smooth = (vid, M)
-                    visible_until = now + 0.4
-                    self._map_force = False
-                    marks, panel = self._map_marks(vid, M, f, full)
-                    self.overlay.call(self.overlay.draw_map, marks, panel, hint)
-                    last_draw = now
-                elif smooth is not None and now > visible_until:
-                    self.overlay.call(self.overlay.clear_map)
-                    smooth = None
-            except Exception:
-                log.exception("map loop error")
-                time.sleep(1)
-            fps = self.MAP_FPS if smooth is not None else self.MAP_IDLE_FPS  # no map: look less often
-            time.sleep(max(0.0, 1 / fps - (time.monotonic() - t0)))
 
     # -- actions -----------------------------------------------------------------------
     def toggle_auto(self):
@@ -969,7 +796,6 @@ class App:
         from .branding import app_icon
         menu = pystray.Menu(
             pystray.MenuItem("Réglages", lambda: self.open_settings(), default=True),
-            pystray.MenuItem("Bases raidées", lambda: self.overlay.call(lambda: self.settings and self.settings.show_raids())),
             pystray.MenuItem("Scan automatique", lambda: self.toggle_auto(), checked=lambda _: self.auto),
             pystray.MenuItem("Recalibrer", lambda: self.request_calibrate()),
             pystray.Menu.SEPARATOR,
@@ -996,13 +822,11 @@ class App:
             hk["calibrate"]: self.request_calibrate,
             hk["debug"]: lambda: threading.Thread(target=self.debug_shot, daemon=True).start(),
             hk["settings"]: self.open_settings,
-            hk.get("raid", "F2"): lambda: threading.Thread(target=self.mark_raid, daemon=True).start(),
             hk.get("teach", "F6"): lambda: threading.Thread(target=self.correct, daemon=True).start(),
             hk["quit"]: self.quit,
         }
         HotkeyThread(actions).start()
         threading.Thread(target=self._loop, daemon=True).start()
-        threading.Thread(target=self._map_loop, daemon=True).start()
         threading.Thread(target=self._refresh_loop, daemon=True).start()
         self.start_tray()
         if self.ready:

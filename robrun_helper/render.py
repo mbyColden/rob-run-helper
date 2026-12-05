@@ -289,117 +289,6 @@ def _draw_panel(img: Image.Image, sets: list[SetView], x: int, y: int, u: float)
     _paste(img, layer, x, y)
 
 
-# --------------------------------------------------------------------------- raided bases (map)
-@dataclass
-class MapMark:
-    """A raided base on the map. x, y: screen position of the base."""
-    x: int
-    y: int
-    color: tuple[int, int, int]
-    progress: float          # 0 right after the raid -> 1 when the delay is over
-    title: str               # "Base 3"
-    sub: str                 # "il y a 12 min" / "raidable ?"
-    count: int = 1           # >1: an area with several raided bases (zoomed-out map)
-
-
-@dataclass
-class MapPanel:
-    title: str
-    sub: str
-    rows: list = field(default_factory=list)   # (name, short time, colour, done)
-
-
-@lru_cache(maxsize=64)
-def _mark_sprite(color: tuple, progress_step: int, done: bool, u100: int, count: int = 1) -> Image.Image:
-    """The round marker (glow, ring, progress arc, icon). Cached: only ~40 distinct looks."""
-    u = u100 / 100
-    R = round(18 * u)                 # disc radius
-    pad = round(14 * u)
-    S = 2 * (R + pad)
-    big = 3                           # supersampling for smooth circles
-    im = Image.new("RGBA", (S * big, S * big), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    c = S * big // 2
-    glow = Image.new("RGBA", im.size, (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse((c - (R + 6 * u) * big, c - (R + 6 * u) * big, c + (R + 6 * u) * big, c + (R + 6 * u) * big),
-                                 fill=color + (120,))
-    im.alpha_composite(glow.filter(ImageFilter.GaussianBlur(7 * u * big)))
-    r = R * big
-    d.ellipse((c - r, c - r, c + r, c + r), fill=(16, 17, 18, 240), outline=color + (255,), width=round(2.5 * u * big))
-    if not done:
-        ra = r + round(5 * u * big)
-        d.arc((c - ra, c - ra, c + ra, c + ra), 0, 360, fill=(255, 255, 255, 40), width=round(3 * u * big))
-        if progress_step:
-            d.arc((c - ra, c - ra, c + ra, c + ra), -90, -90 + 360 * progress_step / 24, fill=color + (255,),
-                  width=round(3 * u * big))
-    if count > 1:
-        d.text((c, c + big), str(count), font=font("Black", round(17 * u * big)), fill=color + (255,), anchor="mm")
-    elif not done:
-        _cross(d, c - r * 0.45, c - r * 0.45, r * 0.9, color + (255,), round(3 * u * big))
-    else:
-        _check(d, c - r * 0.48, c - r * 0.45, r * 0.96, color + (255,), round(3.2 * u * big))
-    return im.resize((S, S), Image.LANCZOS)
-
-
-def _draw_mark(img: Image.Image, m: MapMark, u: float):
-    done = m.progress >= 1
-    sprite = _mark_sprite(tuple(m.color), min(24, round(m.progress * 24)), done, round(u * 100), m.count)
-    _paste(img, sprite, m.x - sprite.width // 2, m.y - sprite.height // 2)
-    d = ImageDraw.Draw(img)
-    f1, f2 = font("Bold", round(15 * u)), font("Medium", round(13 * u))
-    tw = max(_text_w(d, m.title, f1), _text_w(d, m.sub, f2))
-    x0 = m.x + round(30 * u)
-    h = round(44 * u)
-    y0 = m.y - h // 2
-    w = tw + round(24 * u)
-    if x0 + w > img.width - 4:                      # no room on the right: put the label on the left
-        x0 = m.x - round(30 * u) - w
-    d.rounded_rectangle((x0, y0, x0 + w, y0 + h), radius=round(8 * u), fill=(16, 17, 18, 228),
-                        outline=m.color + (110,), width=1)
-    d.rectangle((x0, y0 + round(7 * u), x0 + max(2, round(3 * u)), y0 + h - round(7 * u)), fill=m.color + (255,))
-    d.text((x0 + round(12 * u), y0 + round(5 * u)), m.title, font=f1, fill=TEXT)
-    d.text((x0 + round(12 * u), y0 + round(24 * u)), m.sub, font=f2, fill=(m.color + (255,)) if done else DIM)
-
-
-def _draw_map_panel(img: Image.Image, p: MapPanel, x: int, y: int, u: float):
-    rows = p.rows[:8]
-    f_t, f_s, f_r = font("Black", round(18 * u)), font("Medium", round(11.5 * u)), font("Bold", round(12.5 * u))
-    pad = round(14 * u)
-    row_h = round(24 * u)
-    w = round(250 * u)
-    h = pad + round(46 * u) + row_h * len(rows) + (round(20 * u) if len(p.rows) > len(rows) else 0) + pad // 2
-    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=round(10 * u), fill=PANEL, outline=PANEL_LINE, width=1)
-    d.rectangle((0, pad, round(4 * u), pad + round(22 * u)), fill=LIME)
-    d.text((pad + round(2 * u), pad - round(2 * u)), p.title, font=f_t, fill=TEXT)
-    d.text((pad + round(2 * u), pad + round(22 * u)), p.sub, font=f_s, fill=DIM)
-    yy = pad + round(46 * u)
-    for name, when, color, done in rows:
-        dot = round(8 * u)
-        d.ellipse((pad, yy + round(5 * u), pad + dot, yy + round(5 * u) + dot), fill=color + (255,))
-        d.text((pad + round(16 * u), yy), name, font=f_r, fill=TEXT)
-        d.text((w - pad, yy), when, font=f_s if not done else f_r, fill=(color + (255,)) if done else DIM, anchor="ra")
-        yy += row_h
-    if len(p.rows) > len(rows):
-        d.text((pad, yy), f"+ {len(p.rows) - len(rows)} autres (F1 › Raids)", font=f_s, fill=FAINT)
-    shadow = Image.new("RGBA", (w + 40, h + 40), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle((20, 24, w + 20, h + 24), radius=round(10 * u), fill=(0, 0, 0, 120))
-    _paste(img, shadow.filter(ImageFilter.GaussianBlur(10)), x - 20, y - 20)
-    _paste(img, layer, x, y)
-
-
-def _draw_hint(img: Image.Image, text: str, u: float):
-    d = ImageDraw.Draw(img)
-    f = font("Medium", round(12 * u))
-    tw = _text_w(d, text, f)
-    h = round(28 * u)
-    x0 = (img.width - tw) // 2 - round(16 * u)
-    y0 = round(62 * u)  # under the toast line, away from the map's own buttons
-    d.rounded_rectangle((x0, y0, x0 + tw + round(32 * u), y0 + h), radius=h // 2, fill=(16, 17, 18, 215))
-    d.text((img.width // 2, y0 + h // 2), text, font=f, fill=DIM, anchor="mm")
-
-
 # --------------------------------------------------------------------------- toast
 def _draw_status(img: Image.Image, text: str, color, u: float):
     d = ImageDraw.Draw(img)
@@ -417,19 +306,9 @@ def _draw_status(img: Image.Image, text: str, color, u: float):
 
 
 def render(size: tuple[int, int], boxes: list[Box], sets: list[SetView], panel_xy: tuple[int, int],
-           status: tuple[str, tuple] | None = None, ui_scale: float = 1.0,
-           marks: list[MapMark] | None = None, map_panel: MapPanel | None = None,
-           hint: str | None = None) -> Image.Image:
+           status: tuple[str, tuple] | None = None, ui_scale: float = 1.0) -> Image.Image:
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     u = ui_scale
-    for m in marks or ():
-        if -60 < m.x < size[0] + 60 and -60 < m.y < size[1] + 60:
-            _draw_mark(img, m, u)
-    if map_panel is not None:
-        # top right: the game keeps its title top left and its location cards at the bottom
-        _draw_map_panel(img, map_panel, size[0] - round(274 * u), round(24 * u), u)
-    if hint:
-        _draw_hint(img, hint, u)
     # price-only tags first, highlighted items on top
     for b in sorted(boxes, key=lambda b: b.kind != "price"):
         _draw_item(img, b, u)

@@ -7,7 +7,6 @@ Overlay pour ROB RUN : objets de collection, clés et prix affichés sur ton inv
 - **Collections** encadrées (or 500K, violet 150K, vert 50K)
 - **Prix** sur chaque objet, piles comptées
 - **Clés** repérées, avec ce qu'elles ouvrent
-- **Bases raidées** : F2 sur la carte, avec chrono
 - **Automatique**, sans réglage
 
 ## Installation
@@ -17,7 +16,6 @@ Télécharge **`RobRunHelper-vX.Y.Z.exe`** dans **[Releases](../../releases/late
 | Touche | Action |
 |---|---|
 | F1 | Réglages |
-| F2 | Marquer une base (carte) |
 | F6 | Corriger un objet mal reconnu |
 | F9 | Pause |
 | Ctrl+F12 | Quitter |

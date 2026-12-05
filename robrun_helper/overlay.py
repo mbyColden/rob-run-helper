@@ -10,7 +10,7 @@ import queue
 import sys
 import time
 
-from .render import Box, MapMark, MapPanel, SetView, render
+from .render import Box, SetView, render
 
 __all__ = ["Overlay", "Box"]
 
@@ -145,9 +145,6 @@ class Overlay:
         self._q: queue.Queue = queue.Queue()
         self._boxes: list[Box] = []
         self._sets: list[SetView] = []
-        self._marks: list[MapMark] = []
-        self._map_panel: MapPanel | None = None
-        self._hint: str | None = None
         self._status: tuple[str, tuple] | None = None
         self._status_until = 0.0
         self._dirty = True
@@ -168,14 +165,6 @@ class Overlay:
             self._boxes, self._sets = [], []
             self._dirty = True
 
-    def draw_map(self, marks: list[MapMark], panel: MapPanel | None, hint: str | None):
-        if (marks, panel, hint) != (self._marks, self._map_panel, self._hint):
-            self._marks, self._map_panel, self._hint = marks, panel, hint
-            self._dirty = True
-
-    def clear_map(self):
-        self.draw_map([], None, None)
-
     def status(self, text: str, color=(198, 244, 50, 255), ms: int = 2500):
         if isinstance(color, str):
             color = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5)) + (255,)
@@ -189,7 +178,7 @@ class Overlay:
     # ---- main loop -------------------------------------------------------------
     def _frame(self):
         return render((self.mon["width"], self.mon["height"]), self._boxes, self._sets, self.panel_pos,
-                      self._status, self.ui_scale, self._marks, self._map_panel, self._hint)
+                      self._status, self.ui_scale)
 
     def _tick(self) -> bool:
         while True:
